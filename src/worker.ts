@@ -17,8 +17,11 @@ import {
   type CompressionMethod,
   type EncodedFile,
 } from './core/index.js';
+import { analyseBytes, type FileHealth } from './features.js';
+import { sha256Hex } from './core/crypto.js';
 import rsWasmUrl from '@digitaldefiance/reed-solomon-erasure.wasm/wasm?url';
 
+export type { FileHealth };
 export type ShardState = 'alive' | 'lost' | 'corrupt';
 
 export interface MethodResult {
@@ -38,7 +41,8 @@ export interface CompressionFileResult {
 type Request =
   | { id: number; type: 'compress'; name: string; buffer: ArrayBuffer }
   | { id: number; type: 'encode'; name: string; buffer: ArrayBuffer }
-  | { id: number; type: 'recover'; states: ShardState[] };
+  | { id: number; type: 'recover'; states: ShardState[] }
+  | { id: number; type: 'health'; name: string; buffer: ArrayBuffer };
 
 const ctx = self as unknown as {
   onmessage: ((event: MessageEvent<Request>) => void) | null;
@@ -158,6 +162,15 @@ async function handleRecover(req: Extract<Request, { type: 'recover' }>) {
   );
 }
 
+async function handleHealth(req: Extract<Request, { type: 'health' }>) {
+  progress(req.id, `Analysing “${req.name}”…`);
+  const data = new Uint8Array(req.buffer);
+  const start = performance.now();
+  const health = analyseBytes(data);
+  const sha256 = await sha256Hex(data);
+  ctx.postMessage({ id: req.id, type: 'result', result: { name: req.name, health, sha256, timeMs: performance.now() - start } });
+}
+
 ctx.onmessage = (event) => {
   const req = event.data;
   void (async () => {
@@ -165,6 +178,7 @@ ctx.onmessage = (event) => {
       if (req.type === 'compress') await handleCompress(req);
       else if (req.type === 'encode') await handleEncode(req);
       else if (req.type === 'recover') await handleRecover(req);
+      else if (req.type === 'health') await handleHealth(req);
     } catch (err) {
       ctx.postMessage({
         id: req.id,

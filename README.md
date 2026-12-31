@@ -36,6 +36,16 @@ compression measurements, IV, shard size, and the SHA-256 of every
 shard. On recovery, a shard whose hash does not match is identified as
 corrupt and counted as missing before reconstruction.
 
+## Screens (v5)
+
+Compression Test (with per-type dashboard and measured bars), Shard Lab
+(with random-node Recovery Drill timer/score and shard-map export/import —
+no key, no shard bytes), Storage Math (monthly/yearly/multi-year cost
+projection from your own price and growth rate), Claim Scorecard, Signed
+Report, Verify, File Fingerprint, File Health Report (real Shannon
+entropy, byte diversity, SHA-256), and Learn & Method (how it works, what
+it does not prove about B-Code/NIMBUS, FAQ, licences).
+
 ## Verified by tests (2026-12-31)
 
 - Removing any 4 of 10 shards: all **210 combinations** recover

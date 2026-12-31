@@ -10,6 +10,13 @@ import {
   type SignedReport,
 } from './report.js';
 import type { Manifest } from './core/index.js';
+import {
+  buildShardMap,
+  parseShardMap,
+  projectCost,
+  scoreDrill,
+  type FileHealth,
+} from './features.js';
 import type {
   CompressionFileResult,
   ShardState,
@@ -263,6 +270,8 @@ app.innerHTML = `
     <button role="tab" id="tab-report" aria-controls="screen-report" aria-selected="false" data-screen="report">Report</button>
     <button role="tab" id="tab-verify" aria-controls="screen-verify" aria-selected="false" data-screen="verify">Verify</button>
     <button role="tab" id="tab-fingerprint" aria-controls="screen-fingerprint" aria-selected="false" data-screen="fingerprint">File Fingerprint</button>
+    <button role="tab" id="tab-health" aria-controls="screen-health" aria-selected="false" data-screen="health">File Health</button>
+    <button role="tab" id="tab-learn" aria-controls="screen-learn" aria-selected="false" data-screen="learn">Learn &amp; Method</button>
   </nav>
 
   <div id="status" class="status" role="status" aria-live="polite" hidden>
@@ -324,6 +333,30 @@ app.innerHTML = `
         <button type="button" id="recover" class="primary" data-busy-disable>Recover</button>
       </div>
       <p id="usable-count" aria-live="polite"></p>
+      <div class="drill-box">
+        <h3>Recovery Drill</h3>
+        <p>Verishard randomly kills 4 nodes and starts a timer. Press
+        Recover as fast as you can — your score is computed from the real
+        recovery result and your real elapsed time.</p>
+        <div class="row">
+          <button type="button" id="start-drill" data-busy-disable>Start drill (kill 4 random nodes)</button>
+          <span id="drill-timer" class="drill-timer" aria-live="polite"></span>
+        </div>
+        <div id="drill-result" aria-live="polite"></div>
+      </div>
+      <div class="drill-box">
+        <h3>Shard Map — export / import</h3>
+        <p>Export the manifest + node states as JSON to share or archive.
+        It contains <strong>no key and no shard bytes</strong>, so it cannot
+        recover the file by itself. Import a shard map to inspect it and,
+        when it matches the encoded file, restore its node states.</p>
+        <div class="row">
+          <button type="button" id="export-map" data-busy-disable>Export shard map JSON</button>
+          <label class="file-label" for="import-map">Import shard map</label>
+          <input id="import-map" type="file" accept=".json,application/json" />
+        </div>
+        <div id="map-result" aria-live="polite"></div>
+      </div>
       <div id="nodes" class="nodes"></div>
       <div id="recover-result" aria-live="polite"></div>
       <details>
@@ -343,7 +376,15 @@ app.innerHTML = `
     <div class="row">
       <label for="price-per-gb">Your storage price (USD per GB per month, optional)</label>
       <input id="price-per-gb" type="number" min="0" step="0.001" placeholder="e.g. 0.02" />
+      <label for="cost-years">Years</label>
+      <input id="cost-years" type="number" min="1" max="30" step="1" value="3" />
+      <label for="cost-growth">Data growth % / year</label>
+      <input id="cost-growth" type="number" min="0" max="500" step="1" value="0" />
     </div>
+    <p class="muted">Cost calculator: enter your own price to project monthly,
+    yearly and multi-year cost of all shards + manifest versus one plain copy.
+    Arithmetic on your price and measured bytes — not a provider quote, and
+    not a Botanika price.</p>
     <div id="math-results">
       <p class="empty">Encode a file in the Shard Lab first; its real numbers will appear here.</p>
     </div>
@@ -442,6 +483,56 @@ app.innerHTML = `
     <div id="fingerprint-result" aria-live="polite"><p class="empty">No file chosen yet.</p></div>
   </section>
 
+  <section id="screen-health" role="tabpanel" aria-labelledby="tab-health" hidden>
+    <h2>File Health Report</h2>
+    <p>Before you store anything, know your file: real Shannon entropy,
+    byte diversity, zero-byte share and SHA-256 — computed from the actual
+    bytes in a Web Worker. Entropy near 8 bits/byte means the file already
+    looks compressed or encrypted, so storage compression will save little;
+    low entropy means it should compress well. The Compression Test then
+    proves the real ratio.</p>
+    <div class="row">
+      <label class="file-label" for="health-input">Choose files to analyse</label>
+      <input id="health-input" type="file" multiple />
+    </div>
+    <div id="health-results"><p class="empty">No files analysed yet.</p></div>
+  </section>
+
+  <section id="screen-learn" role="tabpanel" aria-labelledby="tab-learn" hidden>
+    <h2>Learn &amp; Method</h2>
+    <div class="steps">
+      <article class="step"><span>1</span><h3>Compress first</h3><p>gzip and Zstandard really run on your bytes; the smallest result wins. Photos and videos are usually already compressed, so expect ratios near 1 : 1 — that is the honest answer, not a failure.</p></article>
+      <article class="step"><span>2</span><h3>Encrypt second</h3><p>AES-256-GCM with a fresh key per file. Encryption makes data look random, which is why compression must happen before it.</p></article>
+      <article class="step"><span>3</span><h3>Erasure-code third</h3><p>Reed-Solomon 6+4 turns the encrypted bytes into 10 shards. Any 6 rebuild the file, so 4 nodes can die — 40% loss — and your file still returns.</p></article>
+      <article class="step"><span>4</span><h3>Verify always</h3><p>Every shard carries a SHA-256 hash. A corrupt shard is caught by its hash and treated as missing; the recovered file must match the original hash exactly.</p></article>
+    </div>
+    <h3>For Botanika users — what this does and does not prove</h3>
+    <p>Verishard is an <strong>independent</strong> tool, not an official
+    Botanika product. Botanika's B-Code is not public, so this tool does
+    <strong>not</strong> test B-Code, a NIMBUS device, or the live network —
+    every such claim on the Scorecard reads “Cannot be tested here”, and the
+    whitepaper behind those claims describes the older B1 device, not
+    NIMBUS. What you <em>can</em> learn here is how standard storage methods
+    behave on <em>your</em> files: your real compression ratio, your real
+    stored size, and whether recovery after losing 4 of 10 shards works.
+    Use those measured numbers to ask sharper questions before you buy or
+    store anything.</p>
+    <h3>Frequently asked questions</h3>
+    <details class="faq"><summary>Does my file leave my browser?</summary><p>No. There is no backend, no upload, no login and no tracking. Heavy work runs in a Web Worker on your device; closing the tab destroys the shards and the key.</p></details>
+    <details class="faq"><summary>Why did my photo barely compress?</summary><p>JPEG, MP4 and most media are already compressed. Entropy near 8 bits/byte in File Health predicts this, and the Compression Test measures it. Text, logs and documents usually compress far more.</p></details>
+    <details class="faq"><summary>What happens if 5 nodes die?</summary><p>Recovery honestly fails: 5 usable shards are fewer than the 6 required. That limit is mathematical, not a bug — try Kill 5 in the Shard Lab and see the real error.</p></details>
+    <details class="faq"><summary>Can the signed report prove who made it?</summary><p>No. The signature only proves the report was not changed after signing by that key fingerprint. Anyone can re-sign changed numbers with a new key; the fingerprint changes, which is why Verify shows MATCH / NO MATCH against an expected fingerprint.</p></details>
+    <details class="faq"><summary>Is the shard map enough to recover my file?</summary><p>No, by design. The shard map holds the manifest and node states only — no key, no shard bytes. It is for sharing the layout and checking hashes, not for recovery.</p></details>
+    <details class="faq"><summary>What are the limits?</summary><p>Files up to 100 MB were measured in desktop Chrome (about 48 s compression, about 50 s encode for incompressible data, heavy memory). Larger files and 100 MB on a phone are NOT TESTED and may run out of memory.</p></details>
+    <h3>Method &amp; licences</h3>
+    <p>Order is always compress → encrypt → erasure-code. gzip via fflate
+    (MIT), Zstandard via @bokuweb/zstd-wasm (glue MIT, Zstandard
+    BSD-3-Clause), Reed-Solomon via
+    @digitaldefiance/reed-solomon-erasure.wasm (MIT), AES-256-GCM, SHA-256
+    and ECDSA P-256 via WebCrypto. Every number on this site is measured
+    from real bytes at runtime; nothing is hard-coded or simulated.</p>
+  </section>
+
   <footer>
     <p>
       Standard methods only: gzip (fflate, MIT), Zstandard
@@ -490,6 +581,8 @@ function showScreen(name: string): void {
     'report',
     'verify',
     'fingerprint',
+    'health',
+    'learn',
   ]) {
     const panel = el(`screen-${screen}`);
     panel.hidden = screen !== name;
@@ -743,7 +836,7 @@ function renderCompression(): void {
       </tfoot>
     </table>
     </div>
-    ${compressionStatsHtml()}`;
+    ${compressionDashboardHtml()}${compressionStatsHtml()}`;
 }
 
 const dropZone = el('drop-zone');
@@ -916,6 +1009,7 @@ el('recover').addEventListener('click', () => {
         missingShards: result.missingShards,
         corruptShards: result.corruptShards,
       });
+      finishDrill(true);
       if (recoveredUrl) URL.revokeObjectURL(recoveredUrl);
       recoveredUrl = URL.createObjectURL(
         new Blob([result.buffer], { type: 'application/octet-stream' }),
@@ -936,6 +1030,7 @@ el('recover').addEventListener('click', () => {
         ok: false,
         error: err instanceof Error ? err.message : String(err),
       });
+      finishDrill(false);
       el('recover-result').innerHTML = `
         <div class="failure" role="alert">
           <p><strong>Recovery failed.</strong></p>
@@ -1296,10 +1391,159 @@ el('check-hash').addEventListener('click', renderFingerprint);
 function costRows(totalStored: number, original: number): string {
   const price = parseFloat(el<HTMLInputElement>('price-per-gb').value);
   if (!Number.isFinite(price) || price <= 0) return '';
-  const gb = 1e9;
-  const storedCost = (totalStored / gb) * price;
-  const plainCost = (original / gb) * price;
+  const years = parseFloat(el<HTMLInputElement>('cost-years').value) || 3;
+  const growth = parseFloat(el<HTMLInputElement>('cost-growth').value) || 0;
+  const p = projectCost(totalStored, original, price, years, growth);
   const fmt = (n: number) => '$' + n.toFixed(n < 0.01 ? 6 : 4);
-  return `<tr><th scope="row">Monthly cost at your price</th><td><strong>${fmt(storedCost)}</strong> for all shards + manifest, versus ${fmt(plainCost)} for one plain copy — computed from your entered price of $${price}/GB/month, not a provider quote.</td></tr>`;
+  const savingLine = p.saving >= 0
+    ? `saves ${fmt(p.saving)} versus one plain copy over that period`
+    : `costs ${fmt(-p.saving)} more than one plain copy over that period — erasure overhead beats compression for this file`;
+  return `<tr><th scope="row">Monthly cost at your price</th><td><strong>${fmt(p.monthlyShards)}</strong> for all shards + manifest, versus ${fmt(p.monthlyPlainCopy)} for one plain copy.</td></tr>
+  <tr><th scope="row">Yearly cost</th><td><strong>${fmt(p.yearlyShards)}</strong> versus ${fmt(p.yearlyPlainCopy)} plain.</td></tr>
+  <tr><th scope="row">${Math.floor(years)}-year projection (${growth}% growth/yr)</th><td><strong>${fmt(p.totalShards)}</strong> versus ${fmt(p.totalPlainCopy)} plain — ${savingLine}. Computed from your entered price of $${price}/GB/month, not a provider quote.</td></tr>`;
 }
-el<HTMLInputElement>('price-per-gb').addEventListener('input', () => { if (manifest) renderMath(); });
+for (const id of ['price-per-gb', 'cost-years', 'cost-growth']) {
+  el<HTMLInputElement>(id).addEventListener('input', () => { if (manifest) renderMath(); });
+}
+
+// ------------------------------------------------- v5 compression dashboard
+function compressionDashboardHtml(): string {
+  if (compressionResults.length === 0) return '';
+  const maxRatio = Math.max(...compressionResults.map((r) => bestOf(r)?.ratio ?? 0), 1);
+  const wins = { none: 0, gzip: 0, zstd: 0 } as Record<string, number>;
+  for (const r of compressionResults) wins[r.bestMethod] = (wins[r.bestMethod] ?? 0) + 1;
+  const bars = compressionResults.map((r) => {
+    const ratio = bestOf(r)?.ratio ?? 0;
+    const width = Math.max(2, Math.min(100, (ratio / maxRatio) * 100));
+    return `<div class="bar-row"><span class="bar-name">${escapeHtml(r.name)}</span>
+      <span class="bar-track"><span class="bar-fill" style="--w:${width.toFixed(1)}%"></span></span>
+      <span class="bar-val">${formatRatio(ratio)} (${r.bestMethod})</span></div>`;
+  }).join('');
+  return `<h3>Compression dashboard</h3>
+    <p class="muted">Best-method wins across ${compressionResults.length} file(s):
+    none ${wins['none'] ?? 0} · gzip ${wins['gzip'] ?? 0} · Zstandard ${wins['zstd'] ?? 0}.
+    Bars are scaled to the largest measured ratio in this set.</p>
+    <div class="bars">${bars}</div>`;
+}
+
+// ------------------------------------------------------- v5 file health UI
+interface HealthRow { name: string; health: FileHealth; sha256: string; timeMs: number }
+let healthRows: HealthRow[] = [];
+function renderHealth(): void {
+  const box = el('health-results');
+  if (healthRows.length === 0) { box.innerHTML = '<p class="empty">No files analysed yet.</p>'; return; }
+  box.innerHTML = healthRows.map((row) => {
+    const h = row.health;
+    const pct = Math.min(100, (h.entropyBitsPerByte / 8) * 100);
+    const label = h.compressibility === 'already-compressed-like'
+      ? 'Already-compressed-like: expect little storage saving.'
+      : h.compressibility === 'mixed'
+        ? 'Mixed data: some compression likely; measure it in the Compression Test.'
+        : 'Highly compressible-like: expect strong compression; measure the real ratio.';
+    return `<article class="claim health-card">
+      <h3>${escapeHtml(row.name)}</h3>
+      <div class="gauge" style="--p:${pct.toFixed(1)}"><span>${h.entropyBitsPerByte.toFixed(2)}<small>bits/byte entropy</small></span></div>
+      <p>${label}</p>
+      <div class="table-scroll"><table><tbody>
+        <tr><th scope="row">Size</th><td>${formatBytes(h.length)}</td></tr>
+        <tr><th scope="row">Unique byte values</th><td>${h.uniqueBytes} / 256</td></tr>
+        <tr><th scope="row">Zero bytes</th><td>${h.zeroBytePercent.toFixed(2)}%</td></tr>
+        <tr><th scope="row">Most common byte</th><td>0x${h.mostCommonByte.toString(16).padStart(2, '0')} (${h.mostCommonPercent.toFixed(2)}%)</td></tr>
+        <tr><th scope="row">Analysed in</th><td>${formatMs(row.timeMs)}</td></tr>
+        <tr><th scope="row">SHA-256</th><td><code>${row.sha256}</code></td></tr>
+      </tbody></table></div></article>`;
+  }).join('');
+}
+el<HTMLInputElement>('health-input').addEventListener('change', (event) => {
+  const files = [...((event.target as HTMLInputElement).files ?? [])];
+  (event.target as HTMLInputElement).value = '';
+  if (files.length === 0 || busy) return;
+  clearError();
+  setBusy(true, 'Analysing files…');
+  void (async () => {
+    try {
+      for (const file of files) {
+        const buffer = await file.arrayBuffer();
+        const row = await callWorker<HealthRow>(
+          { type: 'health', name: file.name, buffer }, [buffer], updateStage);
+        healthRows.push(row);
+        renderHealth();
+      }
+    } catch (err) {
+      showError(`Health analysis failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally { setBusy(false); }
+  })();
+});
+
+// ------------------------------------------- v5 recovery drill + shard map
+let drill: { killed: number[]; startedAt: number; timer: number } | null = null;
+el('start-drill').addEventListener('click', () => {
+  if (!manifest || busy) return;
+  const pool = [0,1,2,3,4,5,6,7,8,9];
+  const killed: number[] = [];
+  const rand = new Uint32Array(4);
+  crypto.getRandomValues(rand);
+  for (let i = 0; i < 4; i++) {
+    const idx = (rand[i] ?? 0) % pool.length;
+    killed.push(pool.splice(idx, 1)[0] as number);
+  }
+  shardStates = shardStates.map((_, i) => (killed.includes(i) ? 'lost' : 'alive'));
+  renderNodes();
+  if (drill) window.clearInterval(drill.timer);
+  const startedAt = performance.now();
+  const timer = window.setInterval(() => {
+    el('drill-timer').textContent =
+      `Drill running: ${((performance.now() - startedAt) / 1000).toFixed(1)} s — nodes ${killed.map((i) => i + 1).join(', ')} are down. Press Recover!`;
+  }, 100);
+  drill = { killed, startedAt, timer };
+  el('drill-result').innerHTML = '';
+  el('drill-timer').textContent = `Drill started: nodes ${killed.map((i) => i + 1).join(', ')} killed. Press Recover!`;
+});
+function finishDrill(recovered: boolean): void {
+  if (!drill) return;
+  const elapsedMs = performance.now() - drill.startedAt;
+  window.clearInterval(drill.timer);
+  const result = scoreDrill(drill.killed, elapsedMs, recovered);
+  el('drill-timer').textContent = '';
+  el('drill-result').innerHTML = `<div class="${recovered ? 'success' : 'failure'}" role="status">
+    <p><strong>Drill ${recovered ? 'passed' : 'failed'}: ${result.grade} — score ${result.score}/100.</strong></p>
+    <p>Nodes ${result.killedNodes.map((i) => i + 1).join(', ')} were down;
+    ${recovered ? 'file recovered and SHA-256 verified' : 'recovery did not succeed'}
+    in ${(elapsedMs / 1000).toFixed(1)} s. Score = 70 for recovering + up to 30 for speed under 60 s.</p></div>`;
+  drill = null;
+}
+el('export-map').addEventListener('click', () => {
+  if (!manifest) return;
+  const map = buildShardMap(
+    manifest as unknown as Record<string, unknown>,
+    [...shardStates],
+    new Date().toISOString(),
+  );
+  download('verishard-shard-map.json', JSON.stringify(map, null, 2), 'application/json');
+  el('map-result').innerHTML = '<div class="success" role="status">Shard map exported. It contains no key and no shard bytes.</div>';
+});
+el<HTMLInputElement>('import-map').addEventListener('change', (event) => {
+  const file = (event.target as HTMLInputElement).files?.[0];
+  (event.target as HTMLInputElement).value = '';
+  if (!file) return;
+  void (async () => {
+    try {
+      const map = parseShardMap(await file.text());
+      const m = map.manifest as unknown as Manifest;
+      const alive = map.states.filter((s) => s === 'alive').length;
+      let restored = '';
+      if (manifest && manifest.originalSha256 === m.originalSha256) {
+        shardStates = [...map.states];
+        renderNodes();
+        restored = ' It matches the encoded file, so its node states were restored in the Shard Lab.';
+      }
+      el('map-result').innerHTML = `<div class="success" role="status">
+        <p><strong>Shard map imported:</strong> ${escapeHtml(String(m.fileName ?? 'unknown file'))},
+        original ${formatBytes(Number(m.originalLength ?? 0))}, ${alive} of 10 nodes alive,
+        exported ${escapeHtml(map.exportedAt)}.${restored}</p>
+        <p class="muted">The map alone cannot recover the file: it has no key and no shard bytes.</p></div>`;
+    } catch (err) {
+      el('map-result').innerHTML = `<div class="failure" role="alert"><strong>Import failed.</strong> ${escapeHtml(err instanceof Error ? err.message : String(err))}</div>`;
+    }
+  })();
+});
