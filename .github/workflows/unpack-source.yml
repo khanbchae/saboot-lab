@@ -33,7 +33,18 @@ jobs:
           fi
           echo "Using source root: $SRC"
           rsync -a --exclude='.git/' --exclude='__MACOSX/' --exclude='.DS_Store' "$SRC"/ ./
-          rm -f saboot-lab.zip .github/workflows/unpack-source.yml
+          # GITHUB_TOKEN cannot create/update workflow files, so park any
+          # workflow files from the archive at the root for manual placement.
+          if [ -d .github/workflows ]; then
+            for f in .github/workflows/*; do
+              [ -e "$f" ] || continue
+              case "$f" in
+                .github/workflows/unpack-source.yml) ;;
+                *) mv "$f" "./pending-$(basename "$f")" ;;
+              esac
+            done
+          fi
+          rm -f saboot-lab.zip
           ls -la
           ls -la .github/workflows || true
           git config user.name "github-actions[bot]"
