@@ -85,7 +85,7 @@ color:var(--accent-contrast);font-weight:700;box-shadow:0 8px 22px var(--glow)}
 section[role='tabpanel']{margin-top:22px;padding:28px;border:1px solid var(--border);border-radius:22px;
 background:var(--surface);backdrop-filter:blur(14px);box-shadow:var(--shadow)}
 .panel-in{animation:panelIn .45s cubic-bezier(.22,1,.36,1) both}
-@keyframes panelIn{from{opacity:0;transform:translateY(16px) scale(.995)}to{opacity:1;transform:none}}
+@keyframes panelIn{from{opacity:0;transform:translateY(22px) scale(.99);filter:blur(5px)}to{opacity:1;transform:none;filter:blur(0)}}
 .status{display:flex;align-items:center;gap:12px;margin-top:18px;padding:13px 18px;
 border:1px solid var(--accent);border-radius:14px;background:var(--surface);font-weight:600;
 animation:panelIn .3s ease both}
@@ -123,7 +123,7 @@ input[type='checkbox']{width:18px;height:18px;accent-color:var(--accent);vertica
 .nodes{display:grid;grid-template-columns:repeat(auto-fill,minmax(185px,1fr));gap:14px;margin-top:18px}
 .node{min-width:0;padding:16px;border:1px solid var(--border);border-radius:16px;background:var(--surface-solid);
 box-shadow:0 8px 22px rgba(0,0,0,.08);transition:transform .2s,opacity .3s,border-color .2s;
-animation:nodeIn .5s cubic-bezier(.22,1,.36,1) both;animation-delay:calc(var(--i,0)*55ms)}
+animation:nodeIn .5s cubic-bezier(.22,1,.36,1) backwards;animation-delay:calc(var(--i,0)*55ms)}
 .node:hover{transform:translateY(-3px)}
 @keyframes nodeIn{from{opacity:0;transform:translateY(18px) scale(.96)}to{opacity:1;transform:none}}
 .node h3{margin:0 0 4px;font-size:1rem}
@@ -146,7 +146,7 @@ animation:nodeIn .5s cubic-bezier(.22,1,.36,1) both;animation-delay:calc(var(--i
 .verdict{margin-top:16px;padding:16px 20px;border-left:5px solid var(--accent);
 background:var(--best-bg);border-radius:12px;font-weight:600}
 .claim{margin-top:16px;padding:20px;border:1px solid var(--border);border-radius:18px;
-background:var(--surface-solid);transition:transform .2s,box-shadow .2s;animation:panelIn .45s ease both}
+background:var(--surface-solid);transition:transform .2s,box-shadow .2s;animation:panelIn .45s ease backwards}
 .claim:hover{transform:translateY(-2px);box-shadow:var(--shadow)}
 .claim h3{margin-top:0;font-size:1.08rem}
 .verdict-cannot{color:var(--warning-border)}
@@ -173,3 +173,63 @@ section[role='tabpanel']{padding:20px 16px;border-radius:18px}
 @media(prefers-reduced-motion:reduce){
 *,*::before,*::after{animation-duration:.001s!important;animation-iteration-count:1!important;transition-duration:.001s!important}
 html{scroll-behavior:auto}.spinner{animation:none}}
+
+/* ================= UI v3 motion layer ================= */
+#bg-canvas{position:fixed;inset:0;z-index:0;pointer-events:none}
+body::before{transform:translate(var(--px,0),var(--py,0));transition:transform .6s ease-out}
+.topbar,main.wrap{position:relative;z-index:1}
+.topbar{transition:box-shadow .3s ease}
+.topbar.scrolled{box-shadow:0 14px 38px rgba(0,0,0,.18)}
+.topbar.scrolled .topbar-inner{padding-top:12px;padding-bottom:12px}
+.topbar-inner{transition:padding .3s ease}
+.orb{position:fixed;border-radius:50%;filter:blur(70px);pointer-events:none;z-index:0;opacity:.55}
+.orb-1{width:420px;height:420px;left:-140px;top:-120px;background:radial-gradient(circle,var(--accent),transparent 65%);animation:orbFloat 16s ease-in-out infinite}
+.orb-2{width:360px;height:360px;right:-120px;top:22%;background:radial-gradient(circle,var(--accent2),transparent 65%);animation:orbFloat 20s ease-in-out infinite reverse}
+.orb-3{width:300px;height:300px;left:38%;bottom:-160px;background:radial-gradient(circle,var(--accent),transparent 65%);animation:orbFloat 24s ease-in-out infinite}
+@keyframes orbFloat{0%,100%{transform:translate(0,0) scale(1)}33%{transform:translate(46px,34px) scale(1.08)}66%{transform:translate(-30px,58px) scale(.94)}}
+.cursor-glow{position:fixed;left:0;top:0;width:340px;height:340px;border-radius:50%;pointer-events:none;z-index:2;opacity:0;transition:opacity .35s ease;
+background:radial-gradient(circle,var(--glow) 0%,transparent 62%);mix-blend-mode:screen}
+.cursor-glow.on{opacity:.75}
+.cursor-glow.press{opacity:1}
+.scroll-progress{position:fixed;top:0;left:0;right:0;height:3px;z-index:60;transform-origin:0 50%;transform:scaleX(0);
+background:linear-gradient(90deg,var(--accent),var(--accent2),var(--accent))}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:18px}
+.stat-card{padding:18px 14px;text-align:center;border:1px solid var(--border);border-radius:18px;
+background:var(--surface);backdrop-filter:blur(12px);box-shadow:var(--shadow);position:relative;overflow:hidden;transform-style:preserve-3d;will-change:transform}
+.stat-num{display:block;font-size:2rem;font-weight:800;letter-spacing:-.03em;line-height:1;
+background:linear-gradient(90deg,var(--accent),var(--accent2));-webkit-background-clip:text;background-clip:text;color:transparent}
+.stat-label{display:block;margin-top:7px;color:var(--muted);font-size:.86rem;font-weight:600}
+.reveal{opacity:0;transform:translateY(26px);transition:opacity .7s cubic-bezier(.22,1,.36,1),transform .7s cubic-bezier(.22,1,.36,1)}
+.reveal.revealed{opacity:1;transform:none}
+section[role='tabpanel'].reveal{transform:translateY(26px)}
+.panel-in>*{animation:childIn .55s cubic-bezier(.22,1,.36,1) backwards}
+.panel-in>*:nth-child(1){animation-delay:.02s}.panel-in>*:nth-child(2){animation-delay:.07s}
+.panel-in>*:nth-child(3){animation-delay:.12s}.panel-in>*:nth-child(4){animation-delay:.17s}
+.panel-in>*:nth-child(5){animation-delay:.22s}.panel-in>*:nth-child(6){animation-delay:.27s}
+.panel-in>*:nth-child(n+7){animation-delay:.32s}
+@keyframes childIn{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+.tabs [role='tab']{position:relative;overflow:hidden;transition:transform .18s ease,box-shadow .25s ease,background .25s ease,color .25s ease}
+.tabs [role='tab'][aria-selected='true']{animation:tabGlow 2.6s ease-in-out infinite}
+@keyframes tabGlow{0%,100%{box-shadow:0 8px 22px var(--glow)}50%{box-shadow:0 10px 34px var(--glow)}}
+button.has-ripple{position:relative;overflow:hidden}
+.ripple{position:absolute;border-radius:50%;pointer-events:none;background:radial-gradient(circle,rgba(255,255,255,.55) 0%,transparent 65%);
+transform:scale(0);animation:ripple .65s ease-out forwards}
+@keyframes ripple{to{transform:scale(1);opacity:0}}
+.node,.claim,.stat-card,.notice,.drop-zone{position:relative;transform-style:preserve-3d;will-change:transform}
+.node::after,.claim::after,.stat-card::after,.notice::after{
+content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;opacity:0;transition:opacity .3s ease;
+background:radial-gradient(420px circle at var(--mx,50%) var(--my,50%),var(--glow),transparent 55%)}
+.node.tilting::after,.claim.tilting::after,.stat-card.tilting::after,.notice.tilting::after{opacity:.55}
+.logo{transition:transform .3s ease}
+.brand:hover .logo{animation-duration:1.6s}
+.badges span{transition:transform .2s ease,border-color .2s ease,color .2s ease}
+.badges span:hover{transform:translateY(-2px) scale(1.05);border-color:var(--accent);color:var(--accent)}
+.drop-zone.drag-over .drop-icon svg{animation-duration:.7s}
+tbody tr{transition:background .15s ease,transform .15s ease}
+.count-up{font-variant-numeric:tabular-nums}
+@media(max-width:640px){.stats{grid-template-columns:1fr 1fr}.orb{opacity:.35}.cursor-glow{display:none}}
+@media(prefers-reduced-motion:reduce){
+.reveal{opacity:1!important;transform:none!important}
+.orb,.cursor-glow,#bg-canvas{animation:none!important}
+.panel-in>*{animation:none!important}
+.tabs [role='tab'][aria-selected='true']{animation:none!important}}

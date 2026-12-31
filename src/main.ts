@@ -1,4 +1,5 @@
 import './style.css';
+import { initMotion } from './motion.js';
 import { CLAIMS } from './claims.js';
 import {
   SIGNATURE_EXPLANATION,
@@ -221,6 +222,14 @@ app.innerHTML = `
       </p>
     </details>
   </section>
+
+
+  <div class="stats" aria-label="How Verishard splits your file">
+    <div class="stat-card"><span class="stat-num count-up" data-count="10">10</span><span class="stat-label">shards created</span></div>
+    <div class="stat-card"><span class="stat-num count-up" data-count="6">6</span><span class="stat-label">shards needed to recover</span></div>
+    <div class="stat-card"><span class="stat-num count-up" data-count="4">4</span><span class="stat-label">shards you can lose</span></div>
+    <div class="stat-card"><span class="stat-num count-up" data-count="256" data-suffix="-bit">256-bit</span><span class="stat-label">AES-GCM encryption</span></div>
+  </div>
 
   <nav class="tabs" role="tablist" aria-label="Screens">
     <button role="tab" id="tab-compression" aria-controls="screen-compression" aria-selected="true" data-screen="compression">Compression Test</button>
@@ -477,6 +486,9 @@ document.querySelectorAll<HTMLButtonElement>('.tabs [data-screen]').forEach(
   },
 );
 
+// UI v3 motion layer: particles, cursor, tilt, reveal, counters.
+initMotion();
+
 // ------------------------------------------------------------ compression UI
 async function runCompression(files: File[]): Promise<void> {
   if (files.length === 0 || busy) return;
@@ -615,7 +627,7 @@ function compressionStatsHtml(): string {
         <tr><th scope="row">Total ratio (each file's smallest method)</th>
             <td>${formatRatio(totalBest === 0 ? 0 : totalOriginal / totalBest)} — ${formatBytes(totalOriginal)} to ${formatBytes(totalBest)}</td></tr>
         <tr><th scope="row"><strong>Median per-file ratio (smallest method)</strong></th>
-            <td><strong>${formatRatio(medianBest)}</strong></td></tr>
+            <td><strong class="count-up" data-count="${medianBest}" data-decimals="3" data-suffix=" : 1">${formatRatio(medianBest)}</strong></td></tr>
         ${medianCells}
       </tbody>
     </table>
@@ -960,7 +972,7 @@ function renderMath(): void {
         <tr><th scope="row">Shards total (all 10 shards)</th><td>${formatBytes(shardsTotal)}${m.originalLength === 0 ? '' : ` — ${shardsOnlyRatio.toFixed(3)}× original`}</td></tr>
         <tr><th scope="row">Manifest (metadata) size</th><td>${formatBytes(manifestBytes)} (exact JSON bytes of the manifest; contains no key)</td></tr>
         <tr><th scope="row">Total stored (shards + manifest)</th><td><strong>${formatBytes(totalStored)}</strong> = ${formatBytes(shardsTotal)} + ${formatBytes(manifestBytes)}</td></tr>
-        <tr><th scope="row">Total stored ÷ original</th><td><strong>${m.originalLength === 0 ? '— (empty file)' : `${storedRatio.toFixed(3)}×`}</strong> (shards + manifest)</td></tr>
+        <tr><th scope="row">Total stored ÷ original</th><td><strong>${m.originalLength === 0 ? '— (empty file)' : `<span class="count-up" data-count="${storedRatio}" data-decimals="3" data-suffix="×">${storedRatio.toFixed(3)}×</span>`}</strong> (shards + manifest)</td></tr>
         ${costRows(totalStored, m.originalLength)}
         <tr><th scope="row">Erasure-coding factor alone</th><td>10 ÷ 6 = ${(10 / 6).toFixed(3)}× the encrypted size, before padding</td></tr>
       </tbody>
