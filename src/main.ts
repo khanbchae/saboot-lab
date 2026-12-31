@@ -15,7 +15,7 @@ import type {
 } from './worker.js';
 
 /**
- * Saboot Lab UI (Phase 3). Every number on screen comes from the engine
+ * Verishard UI (Phase 3). Every number on screen comes from the engine
  * worker, which calls the real functions in src/core on the real bytes.
  * The AES key never reaches this thread: it stays in worker memory only.
  */
@@ -188,9 +188,13 @@ const app = el('app');
 app.innerHTML = `
 <header class="topbar">
   <div class="wrap topbar-inner">
-    <div>
-      <h1>Saboot Lab</h1>
-      <p class="subtitle">Test decentralized-storage claims on your own files.</p>
+    <div class="brand">
+      <span class="logo" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none"><rect x="4" y="4" width="17" height="17" rx="4"/><rect x="27" y="4" width="17" height="17" rx="4" opacity=".55"/><rect x="4" y="27" width="17" height="17" rx="4" opacity=".55"/><rect x="27" y="27" width="17" height="17" rx="4"/><path d="M31 35.5l3 3 6-6.5" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+      <div>
+        <h1>Veri<span class="grad">shard</span></h1>
+        <p class="subtitle">Prove storage claims on your own files — compression, encryption, recovery, fingerprints.</p>
+        <p class="badges"><span>gzip</span><span>Zstandard</span><span>AES-256-GCM</span><span>Reed-Solomon 6+4</span><span>100% in-browser</span></p>
+      </div>
     </div>
     <button id="theme-toggle" type="button" aria-label="Toggle dark or light mode">Dark / Light</button>
   </div>
@@ -225,6 +229,7 @@ app.innerHTML = `
     <button role="tab" id="tab-scorecard" aria-controls="screen-scorecard" aria-selected="false" data-screen="scorecard">Claim Scorecard</button>
     <button role="tab" id="tab-report" aria-controls="screen-report" aria-selected="false" data-screen="report">Report</button>
     <button role="tab" id="tab-verify" aria-controls="screen-verify" aria-selected="false" data-screen="verify">Verify</button>
+    <button role="tab" id="tab-fingerprint" aria-controls="screen-fingerprint" aria-selected="false" data-screen="fingerprint">File Fingerprint</button>
   </nav>
 
   <div id="status" class="status" role="status" aria-live="polite" hidden>
@@ -243,7 +248,7 @@ app.innerHTML = `
     </p>
     <div id="drop-zone" class="drop-zone" tabindex="0" role="button"
          aria-label="Choose files or drop them here">
-      <p>Drag and drop files here, or press Enter to choose files.</p>
+      <p class="drop-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m0 0l-4 4m4-4l4 4"/><path d="M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/></svg></p><p class="drop-title">Drag and drop files here, or press Enter to choose files.</p>
       <p class="hint">Measured limit: a 100 MB incompressible file took
       about 48 s in this compression test and about 50 s to encode in the
       Shard Lab in desktop Chrome, with heavy memory use. Larger files are
@@ -302,6 +307,10 @@ app.innerHTML = `
       and erasure-coding overhead — computed from the real manifest of the
       file encoded in the Shard Lab.
     </p>
+    <div class="row">
+      <label for="price-per-gb">Your storage price (USD per GB per month, optional)</label>
+      <input id="price-per-gb" type="number" min="0" step="0.001" placeholder="e.g. 0.02" />
+    </div>
     <div id="math-results">
       <p class="empty">Encode a file in the Shard Lab first; its real numbers will appear here.</p>
     </div>
@@ -356,7 +365,7 @@ app.innerHTML = `
   <section id="screen-verify" role="tabpanel" aria-labelledby="tab-verify" hidden>
     <h2>Verify a Report</h2>
     <p>
-      Choose a downloaded Saboot Lab report (JSON or HTML). The signature
+      Choose a downloaded Verishard report (JSON or HTML). The signature
       is checked locally in your browser. For HTML reports, the page is
       also rebuilt from the embedded signed JSON and compared with your
       file exactly — if any visible content was changed, verification
@@ -380,6 +389,24 @@ app.innerHTML = `
     <div id="verify-result" aria-live="polite">
       <p class="empty">No report chosen yet.</p>
     </div>
+  </section>
+
+  <section id="screen-fingerprint" role="tabpanel" aria-labelledby="tab-fingerprint" hidden>
+    <h2>File Fingerprint</h2>
+    <p>Compute the real <strong>SHA-256 fingerprint</strong> of any file, entirely
+    in your browser. Paste an expected fingerprint to check whether your copy
+    is bit-for-bit identical — useful before trusting a download, a backup, or
+    a file someone sent you. Nothing is uploaded.</p>
+    <div class="row">
+      <label class="file-label" for="fingerprint-input">Choose a file</label>
+      <input id="fingerprint-input" type="file" />
+    </div>
+    <div class="row">
+      <label for="expected-hash">Expected SHA-256 (optional)</label>
+      <input id="expected-hash" type="text" size="40" autocomplete="off" placeholder="Paste expected fingerprint" />
+      <button type="button" id="check-hash" class="primary">Check match</button>
+    </div>
+    <div id="fingerprint-result" aria-live="polite"><p class="empty">No file chosen yet.</p></div>
   </section>
 
   <footer>
@@ -429,8 +456,11 @@ function showScreen(name: string): void {
     'scorecard',
     'report',
     'verify',
+    'fingerprint',
   ]) {
-    el(`screen-${screen}`).hidden = screen !== name;
+    const panel = el(`screen-${screen}`);
+    panel.hidden = screen !== name;
+    if (screen === name) { panel.classList.remove('panel-in'); void panel.offsetWidth; panel.classList.add('panel-in'); }
     el(`tab-${screen}`).setAttribute(
       'aria-selected',
       String(screen === name),
@@ -768,7 +798,7 @@ function renderNodes(): void {
     .map((state, i) => {
       const kind = i < 6 ? 'Data' : 'Parity';
       return `
-      <div class="node state-${state}">
+      <div class="node state-${state}" style="--i:${i}">
         <h3>Node ${i + 1}</h3>
         <p class="muted">${kind} shard · ${formatBytes(manifest!.shardSize)}</p>
         <p class="muted hash">SHA-256 ${manifest!.shardSha256[i]?.slice(0, 16)}…</p>
@@ -931,6 +961,7 @@ function renderMath(): void {
         <tr><th scope="row">Manifest (metadata) size</th><td>${formatBytes(manifestBytes)} (exact JSON bytes of the manifest; contains no key)</td></tr>
         <tr><th scope="row">Total stored (shards + manifest)</th><td><strong>${formatBytes(totalStored)}</strong> = ${formatBytes(shardsTotal)} + ${formatBytes(manifestBytes)}</td></tr>
         <tr><th scope="row">Total stored ÷ original</th><td><strong>${m.originalLength === 0 ? '— (empty file)' : `${storedRatio.toFixed(3)}×`}</strong> (shards + manifest)</td></tr>
+        ${costRows(totalStored, m.originalLength)}
         <tr><th scope="row">Erasure-coding factor alone</th><td>10 ÷ 6 = ${(10 / 6).toFixed(3)}× the encrypted size, before padding</td></tr>
       </tbody>
     </table>
@@ -1054,7 +1085,7 @@ el('build-report').addEventListener('click', () => {
   void (async () => {
     try {
       const payload: Record<string, unknown> = {
-        tool: 'Saboot Lab',
+        tool: 'Verishard',
         independentTool: true,
         officialBotanikaProduct: false,
         generatedAt: new Date().toISOString(),
@@ -1123,7 +1154,7 @@ el('download-json').addEventListener('click', () => {
     const report = await reportForDownload();
     if (!report) return;
     download(
-      'saboot-lab-report.json',
+      'verishard-report.json',
       JSON.stringify(report, null, 2),
       'application/json',
     );
@@ -1133,7 +1164,7 @@ el('download-html').addEventListener('click', () => {
   void (async () => {
     const report = await reportForDownload();
     if (!report) return;
-    download('saboot-lab-report.html', reportToHtml(report), 'text/html');
+    download('verishard-report.html', reportToHtml(report), 'text/html');
   })();
 });
 
@@ -1194,3 +1225,41 @@ el<HTMLInputElement>('verify-input').addEventListener('change', (event) => {
 el<HTMLInputElement>('expected-fingerprint').addEventListener('input', () => {
   void runVerify();
 });
+
+// ---------------------------------------------------------- fingerprint UI
+let lastFingerprint: { name: string; size: number; sha256: string } | null = null;
+function renderFingerprint(): void {
+  const box = el('fingerprint-result');
+  if (!lastFingerprint) { box.innerHTML = '<p class="empty">No file chosen yet.</p>'; return; }
+  const expected = el<HTMLInputElement>('expected-hash').value.trim().toLowerCase();
+  const verdict = expected === '' ? '' : expected === lastFingerprint.sha256
+    ? '<div class="success" role="status"><strong>MATCH</strong> — this file is bit-for-bit identical to the expected fingerprint.</div>'
+    : '<div class="failure" role="alert"><strong>NO MATCH</strong> — this file differs from the expected fingerprint. Do not trust it as the same file.</div>';
+  box.innerHTML = `<div class="claim"><h3>${escapeHtml(lastFingerprint.name)}</h3>
+    <p>Size: <strong>${formatBytes(lastFingerprint.size)}</strong> (${lastFingerprint.size.toLocaleString()} bytes)</p>
+    <p>SHA-256:<br /><code>${lastFingerprint.sha256}</code></p></div>${verdict}`;
+}
+el<HTMLInputElement>('fingerprint-input').addEventListener('change', async (e) => {
+  const file = (e.target as HTMLInputElement).files?.[0];
+  if (!file) return;
+  setBusy(true, 'Hashing file…');
+  try {
+    const buf = await file.arrayBuffer();
+    const digest = await crypto.subtle.digest('SHA-256', buf);
+    const sha256 = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    lastFingerprint = { name: file.name, size: file.size, sha256 };
+    renderFingerprint();
+  } finally { setBusy(false); }
+});
+el('check-hash').addEventListener('click', renderFingerprint);
+
+function costRows(totalStored: number, original: number): string {
+  const price = parseFloat(el<HTMLInputElement>('price-per-gb').value);
+  if (!Number.isFinite(price) || price <= 0) return '';
+  const gb = 1e9;
+  const storedCost = (totalStored / gb) * price;
+  const plainCost = (original / gb) * price;
+  const fmt = (n: number) => '$' + n.toFixed(n < 0.01 ? 6 : 4);
+  return `<tr><th scope="row">Monthly cost at your price</th><td><strong>${fmt(storedCost)}</strong> for all shards + manifest, versus ${fmt(plainCost)} for one plain copy — computed from your entered price of $${price}/GB/month, not a provider quote.</td></tr>`;
+}
+el<HTMLInputElement>('price-per-gb').addEventListener('input', () => { if (manifest) renderMath(); });

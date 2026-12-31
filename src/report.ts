@@ -19,7 +19,7 @@ export const SIGNATURE_EXPLANATION =
   'generate a key and sign a report of their own.';
 
 export interface SignedReport {
-  format: 'saboot-lab-report';
+  format: 'verishard-report';
   version: 1;
   signedAt: string;
   payload: Record<string, unknown>;
@@ -102,7 +102,7 @@ export async function signReport(
     ['sign', 'verify'],
   );
   const envelope = {
-    format: 'saboot-lab-report' as const,
+    format: 'verishard-report' as const,
     version: 1 as const,
     signedAt: new Date().toISOString(),
     payload,
@@ -139,13 +139,13 @@ export async function verifyReport(
   report: SignedReport,
   expectedFingerprint?: string,
 ): Promise<VerifyResult> {
-  if (report.format !== 'saboot-lab-report' || report.version !== 1) {
+  if (report.format !== 'verishard-report' || report.version !== 1) {
     return {
       valid: false,
       signedAt: '',
       fingerprint: '',
       expectedMatch: null,
-      message: 'This is not a Saboot Lab report (format/version mismatch).',
+      message: 'This is not a Verishard report (format/version mismatch).',
     };
   }
   const fingerprint = await keyFingerprint(report.publicKeyJwk);
@@ -212,7 +212,7 @@ export function parseReportText(text: string): SignedReport {
   );
   if (!match?.[1]) {
     throw new Error(
-      'No Saboot Lab report found in this file. Choose the downloaded JSON or HTML report.',
+      'No Verishard report found in this file. Choose the downloaded JSON or HTML report.',
     );
   }
   return JSON.parse(match[1]) as SignedReport;
@@ -307,7 +307,7 @@ export function reportToHtml(report: SignedReport): string {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Saboot Lab report — ${escapeHtml(report.signedAt)}</title>
+<title>Verishard report — ${escapeHtml(report.signedAt)}</title>
 <style>
   body { font-family: system-ui, sans-serif; line-height: 1.55; margin: 0; background: #f7f7f5; color: #1a1d21; }
   main { max-width: 880px; margin: 0 auto; padding: 24px 20px 48px; }
@@ -318,10 +318,10 @@ export function reportToHtml(report: SignedReport): string {
 </head>
 <body>
 <main>
-<h1>Saboot Lab report</h1>
+<h1>Verishard report</h1>
 <p>Signed at ${escapeHtml(report.signedAt)}. Independent tool, not an official Botanika product. Every number in this report was measured in the browser on the user's own files with standard methods (gzip, Zstandard, AES-256-GCM, Reed-Solomon). B-Code claims are marked "Cannot be tested here". The encryption key is not in this report.</p>
 <p class="note">${escapeHtml(report.signatureExplanation)}</p>
-<p>To verify: open Saboot Lab, go to the Verify screen, and choose this HTML file (or the JSON report). The signed data is embedded below.</p>
+<p>To verify: open Verishard, go to the Verify screen, and choose this HTML file (or the JSON report). The signed data is embedded below.</p>
 <h2>Measured payload</h2>
 <pre>${pretty}</pre>
 <h2>Signature</h2>

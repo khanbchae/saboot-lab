@@ -1,4 +1,8 @@
-# Saboot Lab
+# Verishard
+
+**Verishard** = *verify* + *shard*: prove storage claims on your own files.
+Name options considered: **Verishard** (chosen), LotusProof, ShardVerity.
+Independent tool, not an official Botanika product.
 
 A free, independent tool to test, on your own files, the kind of claims
 made about decentralized storage — for example 5:1 compression, and
@@ -58,7 +62,7 @@ the UI thread, never saved to browser storage, and never included in
 the manifest. Closing the tab destroys the key and the shards.
 
 Verified in headless Chromium (production build served from a
-`/saboot-lab/` sub-folder, like GitHub Pages): zstd and Reed-Solomon
+`/verishard/` sub-folder, like GitHub Pages): zstd and Reed-Solomon
 WASM load and run in the worker; killing 4 nodes recovers with
 matching SHA-256; killing 5 fails with a clear message; a corrupt
 shard is caught by hash; browser console had no errors. Screenshots
@@ -100,7 +104,7 @@ JSON or HTML reports locally; a tampered report fails verification.
 The AES key is never in the report, manifest or browser storage.
 
 Verified in headless Chromium against the production build served from a
-`/saboot-lab/` sub-folder: dominance warning, median and per-type ratios;
+`/verishard/` sub-folder: dominance warning, median and per-type ratios;
 kill 4 recovers with matching SHA-256, kill 5 fails clearly, corrupt
 shard caught by hash; shards + manifest math; five "Cannot be tested
 here" verdicts; report download, verify valid, tampered verify invalid,
@@ -171,22 +175,22 @@ From a fresh copy of this folder:
 ```bash
 git init
 git add .
-git commit -m "Saboot Lab"
+git commit -m "Verishard"
 git branch -M main
 ```
 
-Then create an empty GitHub repository (for example `saboot-lab`, no
+Then create an empty GitHub repository (for example `verishard`, no
 README/gitignore — this project already has them), and push:
 
 ```bash
-git remote add origin https://github.com/<your-username>/saboot-lab.git
+git remote add origin https://github.com/<your-username>/verishard.git
 git push -u origin main
 ```
 
 In the repository on GitHub: **Settings → Pages → Build and deployment
 → Source: "GitHub Actions"**. The push starts the workflow; watch it
 under the **Actions** tab. When it is green, open
-`https://<your-username>.github.io/saboot-lab/` and run a compression
+`https://<your-username>.github.io/verishard/` and run a compression
 test to confirm the WASM files load from the sub-folder (the build uses
 a relative base `./`, so the project sub-folder path works).
 
