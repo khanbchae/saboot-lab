@@ -1,0 +1,47 @@
+name: Temporary unpack Verishard update
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack zip, preserve deploy.yml, clean temp files
+        run: |
+          set -eux
+          cp .github/workflows/deploy.yml /tmp/deploy.yml
+          rm -rf /tmp/unpack && mkdir -p /tmp/unpack
+          unzip -q saboot-lab.zip -d /tmp/unpack
+          find /tmp/unpack -maxdepth 2 | head -100
+          SRC=/tmp/unpack
+          while [ ! -f "$SRC/package.json" ]; do
+            dirs=$(find "$SRC" -mindepth 1 -maxdepth 1 -type d | wc -l)
+            files=$(find "$SRC" -mindepth 1 -maxdepth 1 -type f | wc -l)
+            if [ "$dirs" = "1" ] && [ "$files" = "0" ]; then
+              SRC=$(find "$SRC" -mindepth 1 -maxdepth 1 -type d)
+            else
+              break
+            fi
+          done
+          test -f "$SRC/package.json"
+          rm -rf "$SRC/.git" "$SRC/node_modules" "$SRC/dist" "$SRC/__MACOSX"
+          git ls-files -z | while IFS= read -r -d '' f; do
+            case "$f" in
+              .github/workflows/deploy.yml|saboot-lab.zip|.github/workflows/unpack.yml) ;;
+              *) rm -f "$f" ;;
+            esac
+          done
+          cp -a "$SRC"/. .
+          mkdir -p .github/workflows
+          cp /tmp/deploy.yml .github/workflows/deploy.yml
+          rm -f saboot-lab.zip .github/workflows/unpack.yml
+          grep -R -i "verishard" index.html package.json src README.md 2>/dev/null | head -20 || true
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          git diff --cached --stat
+          git commit -m "Update to Verishard version"
+          git push
