@@ -42,6 +42,7 @@ export function initMotion(): void {
   buildBackdrop();
   initScrollChrome();
   initRevealAndCounters();
+  initParallax();
   if (finePointer.matches && !reducedMotion.matches) {
     initCursor();
     initMagneticAndTilt();
@@ -334,7 +335,7 @@ function initCursor(): void {
 
 // ------------------------------------------------- magnetic + tilt + glare
 function initMagneticAndTilt(): void {
-  const tiltSelector = '.node, .claim, .stat-card, .notice, .drop-zone';
+  const tiltSelector = '.node, .claim, .stat-card, .notice, .drop-zone, .bento-card, .tile';
   let currentButton: HTMLElement | null = null;
   let currentCard: HTMLElement | null = null;
 
@@ -473,7 +474,7 @@ function animateCounter(element: HTMLElement): void {
 function initRevealAndCounters(): void {
   const revealSelector =
     '.notice, .stats, .tabs, section[role="tabpanel"], footer, ' +
-    '.claim, .table-scroll, .verdict, .success, .failure, .stat-card';
+    '.claim, .table-scroll, .verdict, .success, .failure, .stat-card, .bento-card, .hero-copy, .hero-visual';
   const seen = new WeakSet<Element>();
 
   const observer = new IntersectionObserver(
@@ -531,4 +532,45 @@ function initRevealAndCounters(): void {
       });
     }
   }).observe(document.body, { childList: true, subtree: true });
+}
+
+// ------------------------------------------------- v4 parallax layers
+function initParallax(): void {
+  if (reducedMotion.matches) return;
+  const hero = document.querySelector<HTMLElement>('.hero');
+  const layers: Array<[string, number]> = [
+    ['.hero-mesh', 26], ['.hero-grid', 12], ['.hero-copy', -8],
+    ['.hero-visual', 18], ['.shard-orbit', 30], ['.hero-tiles', -14],
+  ];
+  let tx=0, ty=0, cx=0, cy=0, raf=0, active=false;
+  const loop=()=>{
+    cx+=(tx-cx)*0.06; cy+=(ty-cy)*0.06;
+    for(const [sel,depth] of layers){
+      const el=document.querySelector<HTMLElement>(sel);
+      if(el) el.style.transform=`translate3d(${(cx*depth).toFixed(1)}px,${(cy*depth).toFixed(1)}px,0)`;
+    }
+    if(Math.abs(tx-cx)>0.001||Math.abs(ty-cy)>0.001) raf=requestAnimationFrame(loop);
+    else active=false;
+  };
+  const kick=()=>{ if(!active){active=true;raf=requestAnimationFrame(loop);} };
+  if(finePointer.matches){
+    window.addEventListener('pointermove',(e)=>{
+      tx=e.clientX/Math.max(window.innerWidth,1)-0.5;
+      ty=e.clientY/Math.max(window.innerHeight,1)-0.5; kick();
+    },{passive:true});
+  }
+  // Scroll parallax: hero drifts slower than page, marquee speeds with scroll.
+  let ticking=false;
+  window.addEventListener('scroll',()=>{
+    if(ticking) return; ticking=true;
+    requestAnimationFrame(()=>{
+      ticking=false;
+      const y=window.scrollY;
+      if(hero && y<window.innerHeight*1.2){
+        hero.style.setProperty('--scroll', `${y}px`);
+      }
+      document.documentElement.style.setProperty('--scroll-y', `${y}px`);
+    });
+  },{passive:true});
+  void raf;
 }

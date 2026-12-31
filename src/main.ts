@@ -188,19 +188,35 @@ function sizeWarning(files: File[]): string | null {
 const app = el('app');
 app.innerHTML = `
 <header class="topbar">
-  <div class="wrap topbar-inner">
-    <div class="brand">
-      <span class="logo" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none"><rect x="4" y="4" width="17" height="17" rx="4"/><rect x="27" y="4" width="17" height="17" rx="4" opacity=".55"/><rect x="4" y="27" width="17" height="17" rx="4" opacity=".55"/><rect x="27" y="27" width="17" height="17" rx="4"/><path d="M31 35.5l3 3 6-6.5" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-      <div>
-        <h1>Veri<span class="grad">shard</span></h1>
-        <p class="subtitle">Prove storage claims on your own files — compression, encryption, recovery, fingerprints.</p>
-        <p class="badges"><span>gzip</span><span>Zstandard</span><span>AES-256-GCM</span><span>Reed-Solomon 6+4</span><span>100% in-browser</span></p>
-      </div>
-    </div>
+  <div class="topbar-inner">
+    <div class="brand-mini"><span class="logo-mini" aria-hidden="true"></span><strong>Verishard</strong><span class="brand-tag">independent storage-claim lab</span></div>
     <button id="theme-toggle" type="button" aria-label="Toggle dark or light mode">Dark / Light</button>
   </div>
 </header>
-
+<section class="hero" aria-label="Verishard introduction">
+  <div class="hero-mesh" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+  <div class="hero-grid" aria-hidden="true"></div>
+  <div class="hero-inner">
+    <div class="hero-copy">
+      <p class="hero-eyebrow"><span class="pulse-dot"></span> 100% in-browser · no upload · no login</p>
+      <h1 class="hero-title"><span class="word">Prove</span> <span class="word grad">storage</span><br/><span class="word">claims</span> <span class="word outline">yourself.</span></h1>
+      <p class="hero-sub">Verishard compresses, encrypts and shatters <strong>your own file</strong> into 10 shards — then lets you kill nodes and watch it come back, byte for byte, SHA-256 verified.</p>
+      <p class="badges"><span>gzip</span><span>Zstandard</span><span>AES-256-GCM</span><span>Reed-Solomon 6+4</span><span>SHA-256</span><span>Signed reports</span></p>
+      <div class="hero-cta">
+        <button type="button" class="primary hero-btn" data-goto="shard">Break a file into shards</button>
+        <button type="button" class="hero-btn ghost" data-goto="compression">Test compression</button>
+      </div>
+    </div>
+    <div class="hero-visual" aria-hidden="true">
+      <div class="shard-orbit"><span class="orbit-ring r1"></span><span class="orbit-ring r2"></span><span class="orbit-ring r3"></span>
+      <div class="shard-core">6<span>/10</span></div>
+      ${''}
+      </div>
+      <div class="hero-tiles"><span class="tile t0" style="--i:0"><b>1</b><small>data</small></span><span class="tile t1" style="--i:1"><b>2</b><small>data</small></span><span class="tile t2" style="--i:2"><b>3</b><small>data</small></span><span class="tile t3" style="--i:3"><b>4</b><small>data</small></span><span class="tile t4" style="--i:4"><b>5</b><small>data</small></span><span class="tile t5" style="--i:5"><b>6</b><small>data</small></span><span class="tile t6" style="--i:6"><b>7</b><small>parity</small></span><span class="tile t7" style="--i:7"><b>8</b><small>parity</small></span><span class="tile t8" style="--i:8"><b>9</b><small>parity</small></span><span class="tile t9" style="--i:9"><b>10</b><small>parity</small></span></div>
+    </div>
+  </div>
+  <div class="marquee" aria-hidden="true"><div class="marquee-track"><span>COMPRESS</span><i>◆</i><span>ENCRYPT</span><i>◆</i><span>SHATTER INTO 10</span><i>◆</i><span>KILL 4 NODES</span><i>◆</i><span>RECOVER</span><i>◆</i><span>SHA-256 VERIFIED</span><i>◆</i><span>COMPRESS</span><i>◆</i><span>ENCRYPT</span><i>◆</i><span>SHATTER INTO 10</span><i>◆</i><span>KILL 4 NODES</span><i>◆</i><span>RECOVER</span><i>◆</i><span>SHA-256 VERIFIED</span><i>◆</i></div></div>
+</section>
 <main class="wrap">
   <section class="notice" aria-label="Honesty notice">
     <p class="notice-short">
@@ -229,6 +245,14 @@ app.innerHTML = `
     <div class="stat-card"><span class="stat-num count-up" data-count="6">6</span><span class="stat-label">shards needed to recover</span></div>
     <div class="stat-card"><span class="stat-num count-up" data-count="4">4</span><span class="stat-label">shards you can lose</span></div>
     <div class="stat-card"><span class="stat-num count-up" data-count="256" data-suffix="-bit">256-bit</span><span class="stat-label">AES-GCM encryption</span></div>
+  </div>
+
+  <div class="bento" aria-label="What Verishard does">
+    <article class="bento-card big"><h3>Kill 4 nodes. File still returns.</h3><p>Reed-Solomon 6+4: any 6 of 10 shards rebuild the exact bytes. Kill a 5th and it honestly fails — that limit is the point.</p><span class="bento-num">6 / 10</span></article>
+    <article class="bento-card"><h3>Real compression</h3><p>gzip vs Zstandard on your bytes, smallest wins, ratio measured — never promised.</p></article>
+    <article class="bento-card"><h3>Fresh key, every file</h3><p>AES-256-GCM key lives only in worker memory. Never in the report.</p></article>
+    <article class="bento-card"><h3>Signed proof</h3><p>ECDSA-signed report; change one visible number and Verify fails.</p></article>
+    <article class="bento-card"><h3>Honest verdicts</h3><p>B-Code is not public, so claims read “Cannot be tested here” — standard methods shown separately.</p></article>
   </div>
 
   <nav class="tabs" role="tablist" aria-label="Screens">
@@ -486,7 +510,11 @@ document.querySelectorAll<HTMLButtonElement>('.tabs [data-screen]').forEach(
   },
 );
 
-// UI v3 motion layer: particles, cursor, tilt, reveal, counters.
+document.querySelectorAll<HTMLButtonElement>('[data-goto]').forEach((b)=>{
+  b.addEventListener('click',()=>{ showScreen(b.dataset.goto ?? 'compression');
+    el(`screen-${b.dataset.goto}`).scrollIntoView({behavior:'smooth',block:'start'}); });
+});
+// UI v4 motion layer.
 initMotion();
 
 // ------------------------------------------------------------ compression UI
