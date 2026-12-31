@@ -1,0 +1,25 @@
+{
+  "name": "saboot-lab",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Independent tool to test decentralized-storage claims on your own files. Not an official Botanika product.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@bokuweb/zstd-wasm": "0.0.28",
+    "@digitaldefiance/reed-solomon-erasure.wasm": "1.0.5",
+    "fflate": "0.8.4"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "typescript": "7.1.2",
+    "vite": "8.4.4",
+    "vitest": "5.1.2"
+  }
+}
