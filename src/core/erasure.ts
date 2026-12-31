@@ -82,6 +82,15 @@ export async function erasureDecode(
   if (shards.length !== TOTAL_SHARDS) {
     throw new Error(`Expected ${TOTAL_SHARDS} shard slots, got ${shards.length}.`);
   }
+  if (!Number.isInteger(shardSize) || shardSize < 1 || shardSize > 512 * 1024 * 1024) {
+    throw new Error(`Invalid shard size ${shardSize}.`);
+  }
+  if (
+    !Number.isInteger(payloadLength) || payloadLength < 0 ||
+    payloadLength > shardSize * DATA_SHARDS
+  ) {
+    throw new Error(`Invalid payload length ${payloadLength} for shard size ${shardSize}.`);
+  }
   const present = shards.filter((s) => s !== null).length;
   if (present < DATA_SHARDS) {
     throw new InsufficientShardsError(present);

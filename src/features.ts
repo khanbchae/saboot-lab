@@ -68,21 +68,32 @@ export interface CostProjection {
  * Cost from a user-entered price. This is arithmetic on the user's own
  * price and measured byte counts — not a provider quote.
  */
+const finiteOr = (v: number, fallback: number) =>
+  Number.isFinite(v) ? v : fallback;
+const clamp = (v: number, lo: number, hi: number) =>
+  Math.min(hi, Math.max(lo, v));
+
 export function projectCost(
-  storedBytes: number,
-  originalBytes: number,
-  pricePerGbMonth: number,
+  storedBytesIn: number,
+  originalBytesIn: number,
+  pricePerGbMonthIn: number,
   years: number,
-  growthPercentPerYear: number,
+  growthPercentPerYearIn: number,
 ): CostProjection {
+  // User-typed numbers are untrusted: NaN/negative/huge values must never
+  // produce NaN, negative or alternating-sign money figures.
+  const storedBytes = clamp(finiteOr(storedBytesIn, 0), 0, Number.MAX_SAFE_INTEGER);
+  const originalBytes = clamp(finiteOr(originalBytesIn, 0), 0, Number.MAX_SAFE_INTEGER);
+  const pricePerGbMonth = clamp(finiteOr(pricePerGbMonthIn, 0), 0, 1_000_000);
+  const growthPercentPerYear = clamp(finiteOr(growthPercentPerYearIn, 0), -90, 500);
   const gb = 1024 * 1024 * 1024;
   const monthlyShards = (storedBytes / gb) * pricePerGbMonth;
   const monthlyPlainCopy = (originalBytes / gb) * pricePerGbMonth;
   let totalShards = 0;
   let totalPlainCopy = 0;
-  const wholeYears = Math.max(1, Math.min(30, Math.floor(years) || 1));
+  const wholeYears = clamp(Math.floor(finiteOr(years, 1)) || 1, 1, 30);
   for (let y = 0; y < wholeYears; y++) {
-    const factor = Math.pow(1 + growthPercentPerYear / 100, y);
+    const factor = (1 + growthPercentPerYear / 100) ** y;
     totalShards += monthlyShards * 12 * factor;
     totalPlainCopy += monthlyPlainCopy * 12 * factor;
   }
@@ -115,7 +126,8 @@ export function scoreDrill(
     return { killedNodes, elapsedMs, recovered, score: 0, grade: 'Not recovered' };
   }
   // 70 points for recovering at all, up to 30 for speed under 60 s.
-  const speedPoints = Math.max(0, 30 * (1 - elapsedMs / 60000));
+  const safeElapsed = clamp(finiteOr(elapsedMs, 60000), 0, Number.MAX_SAFE_INTEGER);
+  const speedPoints = clamp(30 * (1 - safeElapsed / 60000), 0, 30);
   const score = Math.round(70 + speedPoints);
   const grade =
     score >= 95 ? 'Excellent' : score >= 85 ? 'Strong' : score >= 75 ? 'Good' : 'Recovered';
@@ -134,13 +146,33 @@ export interface ShardMap {
 }
 
 /** Build an exportable shard map. Contains no key and no shard bytes. */
+const KEY_FIELDS = new Set([
+  'key', 'keybase64', 'aeskey', 'privatekey', 'seed', 'seedphrase',
+  'mnemonic', 'password', 'secret',
+]);
+export function containsKeyMaterial(value: unknown, depth = 0): boolean {
+  if (depth > 12 || value === null || typeof value !== 'object') return false;
+  if (Array.isArray(value)) return value.some((v) => containsKeyMaterial(v, depth + 1));
+  return Object.entries(value as Record<string, unknown>).some(
+    ([k, v]) =>
+      KEY_FIELDS.has(k.toLowerCase().replace(/[^a-z0-9]/g, '')) ||
+      containsKeyMaterial(v, depth + 1),
+  );
+}
+
 export function buildShardMap(
   manifest: Record<string, unknown>,
   states: ShardStateName[],
   exportedAt: string,
 ): ShardMap {
-  if ('keyBase64' in manifest || 'key' in manifest) {
+  if (containsKeyMaterial(manifest)) {
     throw new Error('Refusing to export a shard map containing key material.');
+  }
+  if (
+    !Array.isArray(states) || states.length !== 10 ||
+    !states.every((s) => s === 'alive' || s === 'lost' || s === 'corrupt')
+  ) {
+    throw new Error('Shard map must list exactly 10 node states.');
   }
   return {
     format: 'verishard-shard-map',
@@ -161,20 +193,38 @@ export function parseShardMap(text: string): ShardMap {
   } catch {
     throw new Error('Shard map is not valid JSON.');
   }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Not a Verishard shard map (format/version mismatch).');
+  }
   const obj = parsed as Partial<ShardMap>;
   if (obj.format !== 'verishard-shard-map' || obj.version !== 1) {
     throw new Error('Not a Verishard shard map (format/version mismatch).');
   }
-  if (!obj.manifest || typeof obj.manifest !== 'object') {
+  if (!obj.manifest || typeof obj.manifest !== 'object' || Array.isArray(obj.manifest)) {
     throw new Error('Shard map has no manifest.');
   }
+  if (typeof obj.exportedAt !== 'string' || obj.exportedAt.length > 64) {
+    throw new Error('Shard map has no valid export time.');
+  }
   const manifest = obj.manifest as Record<string, unknown>;
-  if ('keyBase64' in manifest || 'key' in manifest) {
+  if (containsKeyMaterial(manifest)) {
     throw new Error('Shard map contains key material; refusing to import it.');
   }
-  const hashes = manifest['shardSha256'];
-  if (!Array.isArray(hashes) || hashes.length !== 10) {
-    throw new Error('Shard map manifest must list exactly 10 shard hashes.');
+  const hashes = manifest.shardSha256;
+  if (
+    !Array.isArray(hashes) || hashes.length !== 10 ||
+    !hashes.every((h) => typeof h === 'string' && /^[0-9a-f]{64}$/i.test(h))
+  ) {
+    throw new Error('Shard map manifest must list exactly 10 SHA-256 shard hashes.');
+  }
+  for (const field of ['originalLength', 'shardSize'] as const) {
+    const v = manifest[field];
+    if (v !== undefined && (typeof v !== 'number' || !Number.isFinite(v) || v < 0)) {
+      throw new Error(`Shard map manifest field ${field} is invalid.`);
+    }
+  }
+  if (manifest.fileName !== undefined && typeof manifest.fileName !== 'string') {
+    throw new Error('Shard map manifest file name is invalid.');
   }
   if (
     !Array.isArray(obj.states) ||
@@ -184,4 +234,87 @@ export function parseShardMap(text: string): ShardMap {
     throw new Error('Shard map must list exactly 10 node states.');
   }
   return obj as ShardMap;
+}
+
+// ------------------------------------------------- v7 control-room math
+export interface ControlInput {
+  states: ShardStateName[];
+  /** null until a real file is encoded. */
+  shardSize: number | null;
+  originalLength: number;
+  attempts: { ok: boolean }[];
+  compressionFiles: number;
+  reportBuilt: boolean;
+}
+
+export interface ControlState {
+  usable: number;
+  lost: number;
+  corrupt: number;
+  /** usable - 6: how many more shards can die before recovery fails. */
+  margin: number;
+  status: 'idle' | 'running' | 'at-risk' | 'stopped';
+  /** 0..100, null before encode. 60 pts recoverable + 40 pts margin. */
+  readinessScore: number | null;
+  usableStoredBytes: number | null;
+  unavailableBytes: number | null;
+  totalStoredBytes: number | null;
+  attemptsTotal: number;
+  attemptsPassed: number;
+  lastAttemptOk: boolean | null;
+  alarm: string | null;
+}
+
+/**
+ * Dairy-dashboard style derived state: one pure function so a node
+ * kill/corrupt updates metrics, map, process list, graph, score and
+ * storage from exactly the same numbers. No invented values: before a
+ * file is encoded, byte figures are null and status is idle.
+ */
+export function computeControlState(input: ControlInput): ControlState {
+  const states = (Array.isArray(input.states) ? input.states : []).slice(0, 10);
+  const usable = states.filter((s) => s === 'alive').length;
+  const lost = states.filter((s) => s === 'lost').length;
+  const corrupt = states.filter((s) => s === 'corrupt').length;
+  const margin = usable - 6;
+  const shardSize =
+    input.shardSize !== null && Number.isFinite(input.shardSize) && input.shardSize > 0
+      ? input.shardSize
+      : null;
+  const encoded = shardSize !== null;
+  const status: ControlState['status'] = !encoded
+    ? 'idle'
+    : usable < 6
+      ? 'stopped'
+      : usable === 6
+        ? 'at-risk'
+        : 'running';
+  const readinessScore = !encoded
+    ? null
+    : usable < 6
+      ? Math.round((usable / 6) * 60)
+      : 60 + Math.round((margin / 4) * 40);
+  return {
+    usable,
+    lost,
+    corrupt,
+    margin,
+    status,
+    readinessScore,
+    usableStoredBytes: encoded ? usable * (shardSize as number) : null,
+    unavailableBytes: encoded ? (10 - usable) * (shardSize as number) : null,
+    totalStoredBytes: encoded ? 10 * (shardSize as number) : null,
+    attemptsTotal: input.attempts.length,
+    attemptsPassed: input.attempts.filter((a) => a.ok).length,
+    lastAttemptOk:
+      input.attempts.length === 0
+        ? null
+        : (input.attempts[input.attempts.length - 1]?.ok ?? null),
+    alarm:
+      encoded && usable < 6
+        ? `Recovery impossible: ${usable} of 10 shards usable, 6 required. File on hold — restore ${6 - usable} node(s).`
+        : encoded && usable === 6
+          ? 'At the limit: exactly 6 shards usable. One more loss and recovery fails.'
+          : null,
+  };
 }

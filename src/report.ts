@@ -11,6 +11,7 @@
  * generate a key pair and sign a report of their own.
  */
 import { fromBase64, toBase64 } from './core/crypto.js';
+import { containsKeyMaterial } from './features.js';
 
 export const SIGNATURE_EXPLANATION =
   'The ECDSA P-256 signature only shows that this report was not changed ' +
@@ -37,6 +38,14 @@ export interface SignedReport {
 
 /** Deterministic JSON: object keys sorted at every level. */
 export function canonicalJson(value: unknown): string {
+  if (typeof value === 'number' && !Number.isFinite(value)) {
+    // JSON would silently turn NaN/Infinity into null, so two different
+    // payloads could share one signature. Refuse instead.
+    throw new Error('Cannot sign a report containing a non-finite number.');
+  }
+  if (typeof value === 'bigint') {
+    throw new Error('Cannot sign a report containing a bigint value.');
+  }
   if (value === null || typeof value !== 'object') {
     return JSON.stringify(value) ?? 'null';
   }
@@ -84,8 +93,7 @@ function signedEnvelope(report: {
 }
 
 function assertNoKeyMaterial(payload: unknown): void {
-  const text = canonicalJson(payload);
-  if (/"keyBase64"|"aesKey"|"privateKey"/.test(text)) {
+  if (containsKeyMaterial(payload)) {
     throw new Error(
       'Refusing to build a report that contains key material. The AES key must never enter a report.',
     );
@@ -148,6 +156,18 @@ export async function verifyReport(
       message: 'This is not a Verishard report (format/version mismatch).',
     };
   }
+  if (
+    !report.publicKeyJwk || typeof report.publicKeyJwk !== 'object' ||
+    typeof report.signatureBase64 !== 'string' ||
+    typeof report.signedAt !== 'string' ||
+    !report.payload || typeof report.payload !== 'object' ||
+    typeof report.signatureExplanation !== 'string'
+  ) {
+    return {
+      valid: false, signedAt: '', fingerprint: '', expectedMatch: null,
+      message: 'FAIL: this report file is incomplete or damaged (missing key, signature or payload).',
+    };
+  }
   const fingerprint = await keyFingerprint(report.publicKeyJwk);
   const expectedMatch = expectedFingerprint?.trim()
     ? fingerprintsMatch(fingerprint, expectedFingerprint)
@@ -204,8 +224,15 @@ export async function verifyReport(
 /** Parse a downloaded report file: JSON directly, or the JSON embedded in the HTML report. */
 export function parseReportText(text: string): SignedReport {
   const trimmed = text.trim();
+  if (trimmed.length > 10 * 1024 * 1024) {
+    throw new Error('Report file is larger than 10 MB; refusing to parse it.');
+  }
   if (trimmed.startsWith('{')) {
-    return JSON.parse(trimmed) as SignedReport;
+    try {
+      return JSON.parse(trimmed) as SignedReport;
+    } catch {
+      throw new Error('Report JSON is damaged and cannot be parsed.');
+    }
   }
   const match = trimmed.match(
     /<script type="application\/json" id="saboot-report">([\s\S]*?)<\/script>/,
@@ -215,7 +242,11 @@ export function parseReportText(text: string): SignedReport {
       'No Verishard report found in this file. Choose the downloaded JSON or HTML report.',
     );
   }
-  return JSON.parse(match[1]) as SignedReport;
+  try {
+    return JSON.parse(match[1]) as SignedReport;
+  } catch {
+    throw new Error('Embedded report JSON is damaged and cannot be parsed.');
+  }
 }
 
 /**
@@ -266,6 +297,7 @@ function redactValue(value: unknown): unknown {
     const out: Record<string, unknown> = {};
     for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
       if (REDACTED_KEYS.has(key)) continue;
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
       out[key] = redactValue(v);
     }
     return out;

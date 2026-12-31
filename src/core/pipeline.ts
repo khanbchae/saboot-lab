@@ -115,6 +115,16 @@ export async function decodeFile(
   if (shards.length !== TOTAL_SHARDS) {
     throw new Error(`Expected ${TOTAL_SHARDS} shard slots, got ${shards.length}.`);
   }
+  if (
+    !manifest || manifest.version !== 1 ||
+    !Array.isArray(manifest.shardSha256) || manifest.shardSha256.length !== TOTAL_SHARDS ||
+    !['none', 'gzip', 'zstd'].includes(manifest.compression) ||
+    typeof manifest.ivBase64 !== 'string' ||
+    !Number.isInteger(manifest.originalLength) || manifest.originalLength < 0 ||
+    !Number.isInteger(manifest.encryptedLength) || manifest.encryptedLength < 0
+  ) {
+    throw new Error('Manifest is invalid or damaged; cannot recover.');
+  }
   const missingShards: number[] = [];
   const corruptShards: number[] = [];
   const usable: Array<Uint8Array | null> = [];

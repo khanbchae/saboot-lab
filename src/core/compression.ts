@@ -5,7 +5,10 @@ export type CompressionMethod = 'none' | 'gzip' | 'zstd';
 
 let zstdReady: Promise<void> | null = null;
 function ensureZstd(): Promise<void> {
-  zstdReady ??= zstdInit();
+  zstdReady ??= zstdInit().catch((err) => {
+    zstdReady = null; // allow a later retry after a failed WASM load
+    throw err;
+  });
   return zstdReady;
 }
 

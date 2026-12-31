@@ -2,6 +2,11 @@ import './style.css';
 import { initMotion } from './motion.js';
 import { CLAIMS } from './claims.js';
 import {
+  BOTANIKA_CHECKED_DATE,
+  BOTANIKA_NOT_AVAILABLE,
+  BOTANIKA_PUBLIC_FACTS,
+} from './botanika-public.js';
+import {
   SIGNATURE_EXPLANATION,
   redactReportPayload,
   reportToHtml,
@@ -12,6 +17,7 @@ import {
 import type { Manifest } from './core/index.js';
 import {
   buildShardMap,
+  computeControlState,
   parseShardMap,
   projectCost,
   scoreDrill,
@@ -63,7 +69,10 @@ worker.onmessage = (event: MessageEvent) => {
   }
 };
 worker.onerror = (event) => {
-  showError(`Worker error: ${event.message || 'failed to load'}`);
+  const err = new Error(`Worker error: ${event.message || 'failed to load'}`);
+  for (const entry of pending.values()) entry.reject(err);
+  pending.clear();
+  showError(err.message);
 };
 
 function callWorker<T>(
@@ -78,7 +87,12 @@ function callWorker<T>(
       reject,
       onProgress,
     });
-    worker.postMessage({ ...request, id }, transfer);
+    try {
+      worker.postMessage({ ...request, id }, transfer);
+    } catch (err) {
+      pending.delete(id);
+      reject(err instanceof Error ? err : new Error(String(err)));
+    }
   });
 }
 
@@ -94,7 +108,8 @@ function escapeHtml(text: string): string {
 }
 
 function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
+  if (!Number.isFinite(bytes) || bytes < 0) return '—';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
   const units = ['KB', 'MB', 'GB'];
   let value = bytes / 1024;
   let unit = units[0];
@@ -136,36 +151,51 @@ interface RecoveryAttempt {
 let recoveryAttempts: RecoveryAttempt[] = [];
 let lastReport: SignedReport | null = null;
 let busy = false;
+let busyCount = 0;
 let busyTimer: number | null = null;
 let busyStart = 0;
+let busyStage = '';
 
+// Refcounted: overlapping jobs (compression + fingerprint, say) must not
+// re-enable controls or leak timers when the first one finishes.
 function setBusy(on: boolean, stage = ''): void {
-  busy = on;
+  busyCount = Math.max(0, busyCount + (on ? 1 : -1));
+  busy = busyCount > 0;
   const status = el('status');
-  if (on) {
-    busyStart = performance.now();
+  if (on && stage) busyStage = stage;
+  if (busy) {
+    if (busyTimer === null) {
+      busyStart = performance.now();
+      const tick = () => {
+        const elapsed = ((performance.now() - busyStart) / 1000).toFixed(1);
+        el('status-text').textContent =
+          `${busyStage || 'Working in Web Worker…'} (${elapsed} s elapsed)`;
+      };
+      tick();
+      busyTimer = window.setInterval(tick, 100);
+    }
     status.hidden = false;
-    const tick = () => {
-      const elapsed = ((performance.now() - busyStart) / 1000).toFixed(1);
-      el('status-text').textContent =
-        `${stage || 'Working in Web Worker…'} (${elapsed} s elapsed)`;
-    };
-    tick();
-    busyTimer = window.setInterval(tick, 100);
   } else {
     if (busyTimer !== null) window.clearInterval(busyTimer);
     busyTimer = null;
+    busyStage = '';
     status.hidden = true;
   }
   document
-    .querySelectorAll<HTMLButtonElement>('[data-busy-disable]')
-    .forEach((button) => {
-      button.disabled = on;
+    .querySelectorAll<HTMLButtonElement | HTMLInputElement>('[data-busy-disable]')
+    .forEach((control) => {
+      // Download buttons stay disabled until a report exists.
+      if ((control.id === 'download-json' || control.id === 'download-html') && !lastReport) {
+        control.disabled = true;
+      } else {
+        control.disabled = busy;
+      }
     });
 }
 
 function updateStage(stage: string): void {
   if (!busy) return;
+  busyStage = stage;
   const elapsed = ((performance.now() - busyStart) / 1000).toFixed(1);
   el('status-text').textContent = `${stage} (${elapsed} s elapsed)`;
 }
@@ -192,12 +222,26 @@ function sizeWarning(files: File[]): string | null {
 }
 
 // ---------------------------------------------------------------------- view
+const journeyShards = Array.from({ length: 10 }, (_, i) =>
+  `<span class="j-shard ${i < 6 ? 'data' : 'parity'}" style="--i:${i}"><b>${i + 1} </b><small>${i < 6 ? 'data' : 'parity'}</small></span>`,
+).join('');
+const mapNodes = Array.from({ length: 10 }, (_, i) => {
+  const x = 10 + (i % 5) * 20;
+  const y = i < 5 ? 16 : 78;
+  return `<button type="button" class="map-node" data-map-node="${i}" style="left:${x}%;top:${y}%" aria-label="${i + 1} ${i < 6 ? 'DATA' : 'PARITY'} node"><span class="map-node-dot" aria-hidden="true"></span><b>${i + 1} </b><small>${i < 6 ? 'DATA' : 'PARITY'}</small></button>`;
+}).join('');
+const mapPipes = Array.from({ length: 10 }, (_, i) => {
+  const x = 10 + (i % 5) * 20;
+  const y = i < 5 ? 16 : 78;
+  return `<line class="pipe" data-pipe="${i}" x1="50" y1="47" x2="${x}" y2="${y}" />`;
+}).join('');
 const app = el('app');
 app.innerHTML = `
+<a class="skip-link" href="#control-room">Skip to control room</a>
 <header class="topbar">
   <div class="topbar-inner">
     <div class="brand-mini"><span class="logo-mini" aria-hidden="true"></span><strong>Verishard</strong><span class="brand-tag">independent storage-claim lab</span></div>
-    <button id="theme-toggle" type="button" aria-label="Toggle dark or light mode">Dark / Light</button>
+    <button id="theme-toggle" type="button" aria-label="Dark / Light — toggle theme">Dark / Light</button>
   </div>
 </header>
 <section class="hero" aria-label="Verishard introduction">
@@ -224,7 +268,96 @@ app.innerHTML = `
   </div>
   <div class="marquee" aria-hidden="true"><div class="marquee-track"><span>COMPRESS</span><i>◆</i><span>ENCRYPT</span><i>◆</i><span>SHATTER INTO 10</span><i>◆</i><span>KILL 4 NODES</span><i>◆</i><span>RECOVER</span><i>◆</i><span>SHA-256 VERIFIED</span><i>◆</i><span>COMPRESS</span><i>◆</i><span>ENCRYPT</span><i>◆</i><span>SHATTER INTO 10</span><i>◆</i><span>KILL 4 NODES</span><i>◆</i><span>RECOVER</span><i>◆</i><span>SHA-256 VERIFIED</span><i>◆</i></div></div>
 </section>
+
+<section class="journey" aria-label="The file journey">
+  <div class="journey-pin">
+    <p class="journey-kicker">SCROLL — ONE FILE, ONE SHOT</p>
+    <div class="journey-stage">
+      <div class="journey-world">
+        <div class="j-ring r-a" aria-hidden="true"></div>
+        <div class="j-ring r-b" aria-hidden="true"></div>
+        <div class="j-file" aria-hidden="true"><span class="j-file-tag">YOUR FILE</span><i></i><i></i><i></i><i class="short"></i></div>
+        <div class="j-vault" aria-hidden="true">AES-256</div>
+        ${journeyShards}
+        <div class="j-sha" aria-hidden="true">SHA-256 ✓</div>
+      </div>
+      <p class="j-cap cap-a">Your file arrives.</p>
+      <p class="j-cap cap-b">Compressed. Then encrypted.</p>
+      <p class="j-cap cap-c">Shattered into ten shards.</p>
+      <p class="j-cap cap-d">Four nodes die. Six remain.</p>
+      <p class="j-cap cap-e">The file returns. SHA-256 proves it.</p>
+      <div class="j-dots" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
+    </div>
+  </div>
+</section>
 <main class="wrap">
+
+  <section class="control-room" id="control-room" aria-label="Shard control room">
+    <div class="cr-head">
+      <div><p class="cr-kicker">LIVE CONTROL ROOM</p><h2>Shard Line Monitor</h2></div>
+      <div class="cr-head-right"><span id="cr-status" class="cr-status idle">IDLE — NO FILE</span><span id="cr-clock" class="cr-clock"></span></div>
+    </div>
+    <div id="cr-alarm" class="cr-alarm" role="alert" hidden></div>
+    <div class="cr-grid">
+      <aside class="cr-left" aria-label="Line metrics">
+        <p class="cr-file" id="cr-file">No file encoded yet</p>
+        <div class="cr-metric big"><span id="cr-usable">— / 10</span><label>usable shards</label></div>
+        <div class="cr-metric"><span id="cr-margin">—</span><label>margin before failure</label></div>
+        <div class="cr-metric"><span id="cr-score">—</span><label>recovery readiness score</label>
+          <span class="cr-score-track"><span id="cr-score-bar"></span></span></div>
+        <div class="cr-metric"><span id="cr-stored">—</span><label>usable stored bytes</label></div>
+        <div class="cr-metric"><span id="cr-atrisk">—</span><label>unavailable bytes</label></div>
+        <div class="cr-metric"><span id="cr-ratio">—</span><label>measured compression</label></div>
+        <div class="cr-metric"><span id="cr-attempts">0 / 0</span><label>recoveries passed</label></div>
+        <div class="cr-metric"><span id="cr-report">not built</span><label>signed report</label></div>
+        <div class="cr-mini" aria-hidden="true"><span id="cr-mini-box"></span><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      </aside>
+      <div class="cr-center">
+        <div class="map-viewport" id="map-viewport" tabindex="0" aria-label="Node floor map. Drag to move, Ctrl plus scroll or plus and minus keys to zoom, arrow keys to pan, tap a node to control it.">
+          <div class="map-world" id="map-world">
+            <svg class="map-pipes" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${mapPipes}</svg>
+            <div class="map-core" id="map-core"><b>6 / 10</b><small>REED-SOLOMON</small></div>
+            ${mapNodes}
+          </div>
+          <p class="map-hint">Drag floor to move · Ctrl+scroll to zoom · tap a node to control it</p>
+          <div class="map-zoom"><button type="button" id="zoom-in" aria-label="Zoom in">+</button><button type="button" id="zoom-out" aria-label="Zoom out">−</button><button type="button" id="zoom-reset">Reset view</button></div>
+        </div>
+        <div id="node-popover" class="node-popover" hidden></div>
+        <div class="cr-controls">
+          <button type="button" id="cr-encode" data-busy-disable class="primary">Encode a file</button>
+          <button type="button" id="cr-kill4" data-busy-disable>Kill 4</button>
+          <button type="button" id="cr-kill5" data-busy-disable>Kill 5</button>
+          <button type="button" id="cr-reset" data-busy-disable>Reset nodes</button>
+          <button type="button" id="cr-recover" data-busy-disable class="primary">Recover</button>
+        </div>
+        <div class="cr-price">
+          <label for="price-slider">Storage price <b id="price-val">$0.020</b>/GB/mo</label>
+          <input id="price-slider" type="range" min="0" max="0.1" step="0.001" value="0.02" />
+          <span id="cr-monthly" class="muted">Encode a file to see its real monthly cost at your price.</span>
+        </div>
+      </div>
+      <aside class="cr-right" aria-label="Process and alarms">
+        <h3>Process</h3>
+        <ol id="process-list" class="process-list"></ol>
+        <h3>Redundancy</h3>
+        <canvas id="cr-graph" width="520" height="180" aria-label="Usable shards over time; safe zone is 6 or more"></canvas>
+        <p class="muted cr-graph-note">Safe zone: 6+ usable shards. Every point is a real node change.</p>
+        <h3>Batch log</h3>
+        <ul id="batch-list" class="batch-list"></ul>
+        <h3>Event log</h3>
+        <ul id="event-log" class="event-log"></ul>
+      </aside>
+    </div>
+    <nav class="cr-nav" aria-label="Control room shortcuts">
+      <button type="button" data-cr-goto="compression">Intake</button>
+      <button type="button" data-cr-goto="shard">Shard Lab</button>
+      <button type="button" data-cr-goto="math">Storage Math</button>
+      <button type="button" data-cr-goto="scorecard">Scorecard</button>
+      <button type="button" data-cr-goto="report">Report</button>
+      <button type="button" data-cr-goto="health">File Health</button>
+    </nav>
+    <div id="cr-toast" class="cr-toast" role="status" aria-live="polite" hidden></div>
+  </section>
   <section class="notice" aria-label="Honesty notice">
     <p class="notice-short">
       <strong>Independent tool</strong>, not an official Botanika product.
@@ -288,16 +421,16 @@ app.innerHTML = `
       and <strong>Zstandard</strong> (level 19), and the real size, ratio
       and time are measured. A ratio below 1 : 1 means the file grew.
     </p>
-    <div id="drop-zone" class="drop-zone" tabindex="0" role="button"
-         aria-label="Choose files or drop them here">
-      <p class="drop-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m0 0l-4 4m4-4l4 4"/><path d="M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/></svg></p><p class="drop-title">Drag and drop files here, or press Enter to choose files.</p>
+    <div id="drop-zone" class="drop-zone">
+      <p class="drop-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m0 0l-4 4m4-4l4 4"/><path d="M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/></svg></p><p class="drop-title">Drag and drop files here, or <button type="button" id="choose-compression" data-busy-disable>choose files</button>.</p>
       <p class="hint">Measured limit: a 100 MB incompressible file took
       about 48 s in this compression test and about 50 s to encode in the
       Shard Lab in desktop Chrome, with heavy memory use. Larger files are
       NOT TESTED and may run out of memory, especially on a phone.</p>
     </div>
-    <input id="compression-input" type="file" multiple hidden />
+    <input id="compression-input" type="file" multiple hidden data-busy-disable />
     <div id="compression-warning" class="warning" hidden></div>
+    <div class="row"><button type="button" id="clear-compression" data-busy-disable>Clear compression results</button></div>
     <div id="compression-results">
       <p class="empty">No files tested yet.</p>
     </div>
@@ -320,7 +453,7 @@ app.innerHTML = `
     </p>
     <div class="row">
       <label class="file-label" for="shard-input">Choose a file to encode</label>
-      <input id="shard-input" type="file" />
+      <input id="shard-input" type="file" data-busy-disable />
     </div>
     <div id="shard-warning" class="warning" hidden></div>
     <div id="shard-empty"><p class="empty">No file encoded yet.</p></div>
@@ -353,7 +486,7 @@ app.innerHTML = `
         <div class="row">
           <button type="button" id="export-map" data-busy-disable>Export shard map JSON</button>
           <label class="file-label" for="import-map">Import shard map</label>
-          <input id="import-map" type="file" accept=".json,application/json" />
+          <input id="import-map" type="file" accept=".json,application/json" data-busy-disable />
         </div>
         <div id="map-result" aria-live="polite"></div>
       </div>
@@ -401,6 +534,7 @@ app.innerHTML = `
       No verdict is drawn from demo or repetitive data: if your data is
       highly compressible, that is flagged and no conclusion is drawn.
     </p>
+    <div id="botanika-public"></div>
     <div id="scorecard-results"></div>
   </section>
 
@@ -473,7 +607,7 @@ app.innerHTML = `
     a file someone sent you. Nothing is uploaded.</p>
     <div class="row">
       <label class="file-label" for="fingerprint-input">Choose a file</label>
-      <input id="fingerprint-input" type="file" />
+      <input id="fingerprint-input" type="file" data-busy-disable />
     </div>
     <div class="row">
       <label for="expected-hash">Expected SHA-256 (optional)</label>
@@ -493,8 +627,9 @@ app.innerHTML = `
     proves the real ratio.</p>
     <div class="row">
       <label class="file-label" for="health-input">Choose files to analyse</label>
-      <input id="health-input" type="file" multiple />
+      <input id="health-input" type="file" multiple data-busy-disable />
     </div>
+    <div class="row"><button type="button" id="clear-health" data-busy-disable>Clear health results</button></div>
     <div id="health-results"><p class="empty">No files analysed yet.</p></div>
   </section>
 
@@ -547,7 +682,8 @@ app.innerHTML = `
 `;
 
 // --------------------------------------------------------------------- theme
-const storedTheme = localStorage.getItem('saboot-theme');
+let storedTheme: string | null = null;
+try { storedTheme = localStorage.getItem('saboot-theme'); } catch { storedTheme = null; }
 if (storedTheme === 'dark' || storedTheme === 'light') {
   document.documentElement.dataset.theme = storedTheme;
 }
@@ -559,7 +695,7 @@ el('theme-toggle').addEventListener('click', () => {
       : 'light');
   const next = current === 'dark' ? 'light' : 'dark';
   document.documentElement.dataset.theme = next;
-  localStorage.setItem('saboot-theme', next);
+  try { localStorage.setItem('saboot-theme', next); } catch { /* private mode: theme still applies for this visit */ }
 });
 
 // Mobile: notice stays short with "Read more". Wider screens: full text open.
@@ -572,7 +708,9 @@ syncNotice();
 noticeQuery.addEventListener('change', syncNotice);
 
 // ---------------------------------------------------------------------- tabs
+const SCREENS = ['compression','shard','math','scorecard','report','verify','fingerprint','health','learn'];
 function showScreen(name: string): void {
+  if (!SCREENS.includes(name)) name = 'compression';
   for (const screen of [
     'compression',
     'shard',
@@ -587,26 +725,288 @@ function showScreen(name: string): void {
     const panel = el(`screen-${screen}`);
     panel.hidden = screen !== name;
     if (screen === name) { panel.classList.remove('panel-in'); void panel.offsetWidth; panel.classList.add('panel-in'); }
-    el(`tab-${screen}`).setAttribute(
-      'aria-selected',
-      String(screen === name),
-    );
+    const tab = el(`tab-${screen}`);
+    tab.setAttribute('aria-selected', String(screen === name));
+    tab.setAttribute('tabindex', screen === name ? '0' : '-1');
   }
   if (name === 'math') renderMath();
   if (name === 'scorecard') renderScorecard();
 }
-document.querySelectorAll<HTMLButtonElement>('.tabs [data-screen]').forEach(
-  (button) => {
-    button.addEventListener('click', () =>
-      showScreen(button.dataset.screen ?? 'compression'),
-    );
-  },
-);
+const tabButtons = [...document.querySelectorAll<HTMLButtonElement>('.tabs [data-screen]')];
+tabButtons.forEach((button, index) => {
+  button.setAttribute('tabindex', index === 0 ? '0' : '-1');
+  button.addEventListener('click', () =>
+    showScreen(button.dataset.screen ?? 'compression'),
+  );
+  button.addEventListener('keydown', (event) => {
+    let next: number | null = null;
+    if (event.key === 'ArrowRight') next = (index + 1) % tabButtons.length;
+    else if (event.key === 'ArrowLeft') next = (index - 1 + tabButtons.length) % tabButtons.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = tabButtons.length - 1;
+    if (next !== null) {
+      event.preventDefault();
+      const target = tabButtons[next] as HTMLButtonElement;
+      showScreen(target.dataset.screen ?? 'compression');
+      target.focus();
+    }
+  });
+});
 
 document.querySelectorAll<HTMLButtonElement>('[data-goto]').forEach((b)=>{
   b.addEventListener('click',()=>{ showScreen(b.dataset.goto ?? 'compression');
     el(`screen-${b.dataset.goto}`).scrollIntoView({behavior:'smooth',block:'start'}); });
 });
+
+// ------------------------------------------- v7 live control room (dairy std)
+// One derived state (computeControlState) drives metrics, floor map,
+// process list, graph, score, storage and alarm together: kill or
+// corrupt a node anywhere and every panel answers at once.
+const crEvents: string[] = [];
+const crHistory: { t: number; usable: number }[] = [];
+let crPrev: ReturnType<typeof computeControlState> | null = null;
+let crSelectedNode: number | null = null;
+let crToastTimer = 0;
+const sessionStart = Date.now();
+
+function crToast(message: string): void {
+  const toast = el('cr-toast');
+  toast.textContent = message;
+  toast.hidden = false;
+  toast.classList.remove('show'); void toast.offsetWidth; toast.classList.add('show');
+  window.clearTimeout(crToastTimer);
+  crToastTimer = window.setTimeout(() => { toast.hidden = true; }, 4200);
+}
+function crLog(message: string): void {
+  const time = new Date().toLocaleTimeString('en-GB');
+  crEvents.unshift(`${time} — ${message}`);
+  if (crEvents.length > 8) crEvents.length = 8;
+  el('event-log').innerHTML = crEvents.map((e) => `<li>${escapeHtml(e)}</li>`).join('');
+}
+function drawCrGraph(): void {
+  const canvas = el<HTMLCanvasElement>('cr-graph');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const W = canvas.width, H = canvas.height, pad = 26;
+  ctx.clearRect(0, 0, W, H);
+  const y = (v: number) => H - pad - (v / 10) * (H - pad * 2);
+  // Safe zone >= 6.
+  ctx.fillStyle = 'rgba(30,158,87,.14)';
+  ctx.fillRect(pad, y(10), W - pad * 2, y(6) - y(10));
+  ctx.strokeStyle = 'rgba(211,58,44,.75)';
+  ctx.setLineDash([6, 5]); ctx.beginPath(); ctx.moveTo(pad, y(6)); ctx.lineTo(W - pad, y(6)); ctx.stroke(); ctx.setLineDash([]);
+  ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--muted') || '#666';
+  ctx.font = '600 17px system-ui';
+  ctx.fillText('10', 2, y(10) + 6); ctx.fillText('6', 8, y(6) + 6); ctx.fillText('0', 8, y(0) + 6);
+  if (crHistory.length === 0) return;
+  const t0 = crHistory[0]?.t ?? 0;
+  const span = Math.max(1000, (crHistory[crHistory.length - 1]?.t ?? t0) - t0);
+  const x = (t: number) => pad + ((t - t0) / span) * (W - pad * 2 - 8);
+  ctx.strokeStyle = '#0d9488'; ctx.lineWidth = 3.5; ctx.lineJoin = 'round';
+  ctx.beginPath();
+  crHistory.forEach((pt, i) => { if (i === 0) ctx.moveTo(x(pt.t), y(pt.usable)); else ctx.lineTo(x(pt.t), y(pt.usable)); });
+  ctx.stroke();
+  for (const pt of crHistory) {
+    ctx.fillStyle = pt.usable >= 6 ? '#0d9488' : '#d33a2c';
+    ctx.beginPath(); ctx.arc(x(pt.t), y(pt.usable), 5, 0, Math.PI * 2); ctx.fill();
+  }
+}
+function updateDashboard(): void {
+  const c = computeControlState({
+    states: [...shardStates],
+    shardSize: manifest ? manifest.shardSize : null,
+    originalLength: manifest ? manifest.originalLength : 0,
+    attempts: recoveryAttempts,
+    compressionFiles: compressionResults.length,
+    reportBuilt: lastReport !== null,
+  });
+  const statusEl = el('cr-status');
+  const statusText = { idle: 'IDLE — NO FILE', running: 'LINE RUNNING', 'at-risk': 'AT RISK — 6 / 10', stopped: 'LINE STOPPED — ON HOLD' }[c.status];
+  statusEl.textContent = statusText;
+  statusEl.className = `cr-status ${c.status}`;
+  const alarm = el('cr-alarm');
+  alarm.hidden = c.alarm === null;
+  alarm.textContent = c.alarm ?? '';
+  el('cr-file').textContent = manifest
+    ? `${manifest.fileName} · ${formatBytes(manifest.originalLength)}`
+    : 'No file encoded yet — press Encode a file';
+  el('cr-usable').textContent = manifest ? `${c.usable} / 10` : '— / 10';
+  el('cr-margin').textContent = manifest ? (c.margin >= 0 ? `+${c.margin}` : `${c.margin}`) : '—';
+  el('cr-score').textContent = c.readinessScore === null ? '—' : `${c.readinessScore} / 100`;
+  el<HTMLElement>('cr-score-bar').style.width = `${c.readinessScore ?? 0}%`;
+  el('cr-stored').textContent = c.usableStoredBytes === null ? '—' : formatBytes(c.usableStoredBytes);
+  el('cr-atrisk').textContent = c.unavailableBytes === null ? '—' : formatBytes(c.unavailableBytes);
+  el('cr-ratio').textContent = manifest
+    ? `${manifest.compression} ${formatRatio(manifest.compressedLength === 0 ? 0 : manifest.originalLength / manifest.compressedLength)}`
+    : compressionResults.length ? `${compressionResults.length} file(s) measured` : '—';
+  el('cr-attempts').textContent = `${c.attemptsPassed} / ${c.attemptsTotal}`;
+  el('cr-report').textContent = lastReport ? 'built + signed' : 'not built';
+  el('map-core').innerHTML = `<b>${manifest ? `${c.usable} / 10` : '6 / 10'}</b><small>${manifest ? 'USABLE' : 'REED-SOLOMON'}</small>`;
+  // Floor map nodes + pipes follow the same states.
+  document.querySelectorAll<HTMLButtonElement>('[data-map-node]').forEach((node) => {
+    const i = Number(node.dataset.mapNode);
+    node.className = `map-node state-${shardStates[i]}${crSelectedNode === i ? ' selected' : ''}`;
+    node.setAttribute('aria-label', `${i + 1} ${i < 6 ? 'DATA' : 'PARITY'} node, ${shardStates[i]}`);
+  });
+  document.querySelectorAll<SVGLineElement>('[data-pipe]').forEach((pipe) => {
+    const i = Number(pipe.dataset.pipe);
+    pipe.setAttribute('class', `pipe state-${shardStates[i]}`);
+  });
+  renderNodePopover();
+  // Process list: real pipeline states.
+  const steps: [string, string, string][] = [
+    ['Intake', manifest ? manifest.fileName : 'waiting for a file', manifest ? 'done' : 'wait'],
+    ['Compress', manifest ? `${manifest.compression} · ${formatBytes(manifest.compressedLength)}` : 'not measured', manifest ? 'done' : 'wait'],
+    ['Encrypt', manifest ? `AES-256-GCM · ${formatBytes(manifest.encryptedLength)}` : 'fresh key per file', manifest ? 'done' : 'wait'],
+    ['Shatter', manifest ? `10 shards × ${formatBytes(manifest.shardSize)} · ${c.usable} usable` : '6 data + 4 parity', manifest ? (c.status === 'stopped' ? 'hold' : 'done') : 'wait'],
+    ['Verify', c.attemptsTotal ? `${c.attemptsPassed}/${c.attemptsTotal} recoveries SHA-256 verified` : 'no recovery attempted', c.lastAttemptOk === null ? 'wait' : c.lastAttemptOk ? 'done' : 'hold'],
+  ];
+  el('process-list').innerHTML = steps.map(([name, detail, st]) =>
+    `<li class="proc ${st}"><span class="proc-dot" aria-hidden="true"></span><div><b>${name}</b><small>${escapeHtml(detail)}</small></div><span class="proc-state">${st === 'done' ? 'DONE' : st === 'hold' ? 'ON HOLD' : 'WAITING'}</span></li>`).join('');
+  el('batch-list').innerHTML = recoveryAttempts.length === 0
+    ? '<li class="muted">No recovery batch yet.</li>'
+    : [...recoveryAttempts].reverse().slice(0, 5).map((a, i) => {
+        const down = a.states.filter((x) => x !== 'alive').length;
+        return `<li class="${a.ok ? 'passed' : 'failed'}"><b>Batch ${String(recoveryAttempts.length - i).padStart(4, '0')}</b> ${a.ok ? 'PASSED' : 'FAILED'} · ${down} node(s) down</li>`;
+      }).join('');
+  // Price slider -> real monthly cost + Storage Math sync.
+  const price = parseFloat(el<HTMLInputElement>('price-slider').value) || 0;
+  el('price-val').textContent = `$${price.toFixed(3)}`;
+  el('cr-monthly').textContent = manifest && c.totalStoredBytes !== null
+    ? `All shards + manifest: $${(((c.totalStoredBytes + new TextEncoder().encode(JSON.stringify(manifest)).length) / (1024 ** 3)) * price).toFixed(6)}/month at your price (arithmetic, not a quote).`
+    : 'Encode a file to see its real monthly cost at your price.';
+  // History + events + toasts on real transitions.
+  if (manifest && (crHistory.length === 0 || crHistory[crHistory.length - 1]?.usable !== c.usable)) {
+    crHistory.push({ t: Date.now(), usable: c.usable });
+    if (crHistory.length > 60) crHistory.shift();
+  }
+  drawCrGraph();
+  if (crPrev && manifest) {
+    if (c.usable !== crPrev.usable) crLog(`Usable shards ${crPrev.usable} → ${c.usable} (${c.lost} lost, ${c.corrupt} corrupt)`);
+    if (c.status !== crPrev.status) {
+      crLog(`Line status: ${statusText}`);
+      crToast(c.status === 'stopped' ? 'Line stopped — recovery impossible below 6 shards.'
+        : c.status === 'at-risk' ? 'At the limit — exactly 6 shards usable.'
+        : c.status === 'running' ? 'Line running — recovery margin restored.' : statusText);
+    }
+    if (c.attemptsTotal !== crPrev.attemptsTotal) {
+      crLog(c.lastAttemptOk ? 'Recovery PASSED, SHA-256 verified' : 'Recovery FAILED');
+      crToast(c.lastAttemptOk ? 'File recovered — SHA-256 verified.' : 'Recovery failed — see Shard Lab.');
+    }
+  }
+  crPrev = c;
+}
+function renderNodePopover(): void {
+  const pop = el('node-popover');
+  if (crSelectedNode === null) { pop.hidden = true; return; }
+  const i = crSelectedNode;
+  const state = shardStates[i];
+  pop.hidden = false;
+  pop.innerHTML = `<div class="pop-head"><b>Node ${i + 1}</b><span class="pop-state state-${state}">${state.toUpperCase()}</span></div>
+    <p>${i < 6 ? 'Data' : 'Parity'} shard${manifest ? ` · ${formatBytes(manifest.shardSize)}<br />SHA-256 <code>${manifest.shardSha256[i]?.slice(0, 24)}…</code>` : ' · encode a file first'}</p>
+    <div class="row">
+      <button type="button" data-pop="lost" ${manifest ? '' : 'disabled'}>${state === 'lost' ? 'Restore node' : 'Kill node'}</button>
+      <button type="button" data-pop="corrupt" ${manifest ? '' : 'disabled'}>${state === 'corrupt' ? 'Repair node' : 'Corrupt node'}</button>
+      <button type="button" data-pop="close">Close</button>
+    </div>`;
+  pop.onkeydown = (e) => {
+    if (e.key === 'Escape') { crSelectedNode = null; updateDashboard(); }
+  };
+  pop.querySelectorAll<HTMLButtonElement>('[data-pop]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const action = b.dataset.pop;
+      if (action === 'close') { crSelectedNode = null; updateDashboard(); return; }
+      const next = action as ShardState;
+      shardStates[i] = shardStates[i] === next ? 'alive' : next;
+      crLog(`Node ${i + 1} ${shardStates[i] === 'alive' ? 'restored' : shardStates[i]}`);
+      renderNodes();
+    });
+  });
+}
+document.querySelectorAll<HTMLButtonElement>('[data-map-node]').forEach((node) => {
+  node.addEventListener('click', () => { crSelectedNode = Number(node.dataset.mapNode); updateDashboard(); });
+});
+el('cr-encode').addEventListener('click', () => {
+  showScreen('shard');
+  el('screen-shard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  el<HTMLInputElement>('shard-input').click();
+});
+el('cr-kill4').addEventListener('click', () => el<HTMLButtonElement>('kill-4').click());
+el('cr-kill5').addEventListener('click', () => el<HTMLButtonElement>('kill-5').click());
+el('cr-reset').addEventListener('click', () => el<HTMLButtonElement>('reset-nodes').click());
+el('cr-recover').addEventListener('click', () => el<HTMLButtonElement>('recover').click());
+el<HTMLInputElement>('price-slider').addEventListener('input', (e) => {
+  const v = (e.target as HTMLInputElement).value;
+  el<HTMLInputElement>('price-per-gb').value = v;
+  if (manifest) renderMath();
+  updateDashboard();
+});
+document.querySelectorAll<HTMLButtonElement>('[data-cr-goto]').forEach((b) => {
+  b.addEventListener('click', () => {
+    showScreen(b.dataset.crGoto ?? 'compression');
+    el(`screen-${b.dataset.crGoto}`).scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+});
+// Floor map pan + zoom (dairy standard), mini-map box follows.
+let mapScale = 1, mapX = 0, mapY = 0;
+function applyMapTransform(): void {
+  el('map-world').style.transform = `translate(${mapX}px, ${mapY}px) scale(${mapScale})`;
+  const box = el('cr-mini-box');
+  box.style.width = `${Math.min(100, 100 / mapScale)}%`;
+  box.style.height = `${Math.min(100, 100 / mapScale)}%`;
+  box.style.left = `${Math.max(0, Math.min(100 - 100 / mapScale, 50 - 50 / mapScale - mapX / 8))}%`;
+  box.style.top = `${Math.max(0, Math.min(100 - 100 / mapScale, 50 - 50 / mapScale - mapY / 8))}%`;
+}
+{
+  const viewport = el('map-viewport');
+  let dragging = false, startX = 0, startY = 0, baseX = 0, baseY = 0, moved = 0;
+  viewport.addEventListener('pointerdown', (e) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    dragging = true; moved = 0; startX = e.clientX; startY = e.clientY; baseX = mapX; baseY = mapY;
+    viewport.setPointerCapture(e.pointerId);
+  });
+  viewport.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    moved = Math.max(moved, Math.abs(e.clientX - startX) + Math.abs(e.clientY - startY));
+    mapX = baseX + (e.clientX - startX); mapY = baseY + (e.clientY - startY);
+    applyMapTransform();
+  });
+  viewport.addEventListener('pointerup', () => { dragging = false; });
+  viewport.addEventListener('pointercancel', () => { dragging = false; });
+  viewport.addEventListener('wheel', (e) => {
+    // Plain scroll must keep scrolling the page; only Ctrl/Cmd+wheel zooms
+    // the floor, so the map never traps the page scroll.
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    mapScale = Math.max(0.7, Math.min(2.4, mapScale * (e.deltaY < 0 ? 1.1 : 0.9)));
+    applyMapTransform();
+  }, { passive: false });
+  viewport.addEventListener('keydown', (e) => {
+    const step = 24;
+    if (e.key === 'ArrowLeft') mapX += step;
+    else if (e.key === 'ArrowRight') mapX -= step;
+    else if (e.key === 'ArrowUp') mapY += step;
+    else if (e.key === 'ArrowDown') mapY -= step;
+    else if (e.key === '+' || e.key === '=') mapScale = Math.min(2.4, mapScale * 1.2);
+    else if (e.key === '-' || e.key === '_') mapScale = Math.max(0.7, mapScale / 1.2);
+    else if (e.key === '0') { mapScale = 1; mapX = 0; mapY = 0; }
+    else return;
+    e.preventDefault();
+    applyMapTransform();
+  });
+  el('zoom-in').addEventListener('click', () => { mapScale = Math.min(2.4, mapScale * 1.2); applyMapTransform(); });
+  el('zoom-out').addEventListener('click', () => { mapScale = Math.max(0.7, mapScale / 1.2); applyMapTransform(); });
+  el('zoom-reset').addEventListener('click', () => { mapScale = 1; mapX = 0; mapY = 0; applyMapTransform(); });
+}
+window.setInterval(() => {
+  const secs = Math.floor((Date.now() - sessionStart) / 1000);
+  el('cr-clock').textContent =
+    `${new Date().toLocaleTimeString('en-GB')} · session ${String(Math.floor(secs / 60)).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}`;
+}, 1000);
+crLog('Control room ready — encode a file to start the line');
+updateDashboard();
+applyMapTransform();
+
 // UI v4 motion layer.
 initMotion();
 
@@ -837,17 +1237,21 @@ function renderCompression(): void {
     </table>
     </div>
     ${compressionDashboardHtml()}${compressionStatsHtml()}`;
+  updateDashboard();
 }
 
+el('clear-compression').addEventListener('click', () => {
+  compressionResults = [];
+  renderCompression();
+  updateDashboard();
+});
 const dropZone = el('drop-zone');
 const compressionInput = el<HTMLInputElement>('compression-input');
-dropZone.addEventListener('click', () => compressionInput.click());
-dropZone.addEventListener('keydown', (event) => {
-  if (event.key === 'Enter' || event.key === ' ') {
-    event.preventDefault();
-    compressionInput.click();
-  }
+dropZone.addEventListener('click', (event) => {
+  if ((event.target as HTMLElement).closest('button')) return;
+  compressionInput.click();
 });
+el('choose-compression').addEventListener('click', () => compressionInput.click());
 dropZone.addEventListener('dragover', (event) => {
   event.preventDefault();
   dropZone.classList.add('drag-over');
@@ -883,6 +1287,7 @@ async function runEncode(file: File): Promise<void> {
       updateStage,
     );
     manifest = result.manifest;
+    cancelDrill('Drill cancelled: a new file was encoded.');
     recoveryAttempts = [];
     shardStates = Array.from({ length: 10 }, () => 'alive');
     if (recoveredUrl) URL.revokeObjectURL(recoveredUrl);
@@ -933,8 +1338,8 @@ function renderNodes(): void {
       return `
       <div class="node state-${state}" style="--i:${i}">
         <h3>Node ${i + 1}</h3>
-        <p class="muted">${kind} shard · ${formatBytes(manifest!.shardSize)}</p>
-        <p class="muted hash">SHA-256 ${manifest!.shardSha256[i]?.slice(0, 16)}…</p>
+        <p class="muted">${kind} shard · ${formatBytes(manifest?.shardSize ?? 0)}</p>
+        <p class="muted hash">SHA-256 ${manifest?.shardSha256[i]?.slice(0, 16)}…</p>
         <p class="node-state">${state === 'alive' ? 'Alive' : state === 'lost' ? 'Lost' : 'Corrupt (byte 0 flipped)'}</p>
         <div class="node-buttons">
           <button type="button" data-node="${i}" data-action="lost"
@@ -960,6 +1365,7 @@ function renderNodes(): void {
         renderNodes();
       });
     });
+  updateDashboard();
   const usable = usableCount();
   el('usable-count').textContent =
     `${usable} of 10 shards usable (alive). At least 6 are required to recover. ` +
@@ -970,6 +1376,7 @@ function renderNodes(): void {
 
 el<HTMLInputElement>('shard-input').addEventListener('change', (event) => {
   const file = (event.target as HTMLInputElement).files?.[0];
+  (event.target as HTMLInputElement).value = '';
   if (file) void runEncode(file);
 });
 
@@ -1038,6 +1445,7 @@ el('recover').addEventListener('click', () => {
         </div>`;
     } finally {
       setBusy(false);
+      updateDashboard();
     }
   })();
 });
@@ -1187,7 +1595,28 @@ function scorecardData() {
   }));
 }
 
+function renderBotanikaPublic(): void {
+  el('botanika-public').innerHTML = `
+    <article class="claim botanika-public">
+      <h3>Botanika public data — checked ${BOTANIKA_CHECKED_DATE}</h3>
+      <p>Only facts from Botanika's own public pages, each with its source.
+      No public Botanika API or live network-stats feed was found on the
+      checked date, so this is a <strong>dated snapshot, not live
+      telemetry</strong>. Where Botanika publishes no number, none is shown.</p>
+      ${BOTANIKA_PUBLIC_FACTS.map((f) => `
+        <div class="botanika-fact">
+          <h4>${escapeHtml(f.title)}</h4>
+          <p>${escapeHtml(f.detail)}</p>
+          <p class="muted">${escapeHtml(f.kind)} · Checked ${BOTANIKA_CHECKED_DATE} ·
+            <a href="${f.sourceUrl}" target="_blank" rel="noopener noreferrer">${escapeHtml(f.sourceName)}</a></p>
+        </div>`).join('')}
+      <h4>Not publicly available — no number shown</h4>
+      <ul>${BOTANIKA_NOT_AVAILABLE.map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ul>
+    </article>`;
+}
+
 function renderScorecard(): void {
+  renderBotanikaPublic();
   el('scorecard-results').innerHTML = CLAIMS.map(
     (claim) => `
     <article class="claim">
@@ -1204,7 +1633,8 @@ function renderScorecard(): void {
 }
 
 // ------------------------------------------------------------------- report
-function download(name: string, content: string, type: string): void {
+function download(nameIn: string, content: string, type: string): void {
+  const name = nameIn.replace(/[\\/:*?"<>|]/g, '_');
   const url = URL.createObjectURL(new Blob([content], { type }));
   const a = document.createElement('a');
   a.href = url;
@@ -1240,10 +1670,17 @@ el('build-report').addEventListener('click', () => {
         shardLabManifest: manifest,
         recoveryAttempts,
         claimScorecard: scorecardData(),
+        botanikaPublicData: {
+          checkedDate: BOTANIKA_CHECKED_DATE,
+          note: 'Dated snapshot from official Botanika public pages. No public API or live network-stats feed was found on the checked date; unavailable items carry no number.',
+          facts: BOTANIKA_PUBLIC_FACTS,
+          notAvailable: BOTANIKA_NOT_AVAILABLE,
+        },
         keyNote:
           'The AES encryption key is not in this report. It stayed only in worker memory.',
       };
       lastReport = await signReport(payload);
+      updateDashboard();
       el<HTMLButtonElement>('download-json').disabled = false;
       el<HTMLButtonElement>('download-html').disabled = false;
       el('report-result').innerHTML = `
@@ -1342,7 +1779,12 @@ async function runVerify(): Promise<void> {
 
 el<HTMLInputElement>('verify-input').addEventListener('change', (event) => {
   const file = (event.target as HTMLInputElement).files?.[0];
+  (event.target as HTMLInputElement).value = '';
   if (!file) return;
+  if (file.size > 10 * 1024 * 1024) {
+    el('verify-result').innerHTML = '<div class="failure" role="alert"><strong>Report file is larger than 10 MB.</strong> A real Verishard report is far smaller; refusing to parse it.</div>';
+    return;
+  }
   void (async () => {
     try {
       lastVerifyText = await file.text();
@@ -1366,8 +1808,10 @@ let lastFingerprint: { name: string; size: number; sha256: string } | null = nul
 function renderFingerprint(): void {
   const box = el('fingerprint-result');
   if (!lastFingerprint) { box.innerHTML = '<p class="empty">No file chosen yet.</p>'; return; }
-  const expected = el<HTMLInputElement>('expected-hash').value.trim().toLowerCase();
-  const verdict = expected === '' ? '' : expected === lastFingerprint.sha256
+  const expected = el<HTMLInputElement>('expected-hash').value.trim().toLowerCase().replace(/[\s:]/g, '');
+  const verdict = expected === '' ? '' : !/^[0-9a-f]{64}$/.test(expected)
+    ? '<div class="failure" role="alert"><strong>Not a SHA-256 fingerprint</strong> — expected 64 hex characters.</div>'
+    : expected === lastFingerprint.sha256
     ? '<div class="success" role="status"><strong>MATCH</strong> — this file is bit-for-bit identical to the expected fingerprint.</div>'
     : '<div class="failure" role="alert"><strong>NO MATCH</strong> — this file differs from the expected fingerprint. Do not trust it as the same file.</div>';
   box.innerHTML = `<div class="claim"><h3>${escapeHtml(lastFingerprint.name)}</h3>
@@ -1376,7 +1820,8 @@ function renderFingerprint(): void {
 }
 el<HTMLInputElement>('fingerprint-input').addEventListener('change', async (e) => {
   const file = (e.target as HTMLInputElement).files?.[0];
-  if (!file) return;
+  (e.target as HTMLInputElement).value = '';
+  if (!file || busy) return;
   setBusy(true, 'Hashing file…');
   try {
     const buf = await file.arrayBuffer();
@@ -1384,6 +1829,8 @@ el<HTMLInputElement>('fingerprint-input').addEventListener('change', async (e) =
     const sha256 = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
     lastFingerprint = { name: file.name, size: file.size, sha256 };
     renderFingerprint();
+  } catch (err) {
+    showError(`Fingerprint failed: ${err instanceof Error ? err.message : String(err)}`);
   } finally { setBusy(false); }
 });
 el('check-hash').addEventListener('click', renderFingerprint);
@@ -1391,19 +1838,30 @@ el('check-hash').addEventListener('click', renderFingerprint);
 function costRows(totalStored: number, original: number): string {
   const price = parseFloat(el<HTMLInputElement>('price-per-gb').value);
   if (!Number.isFinite(price) || price <= 0) return '';
-  const years = parseFloat(el<HTMLInputElement>('cost-years').value) || 3;
-  const growth = parseFloat(el<HTMLInputElement>('cost-growth').value) || 0;
+  const yearsRaw = parseFloat(el<HTMLInputElement>('cost-years').value);
+  const years = Number.isFinite(yearsRaw) ? Math.min(30, Math.max(1, Math.floor(yearsRaw))) : 3;
+  const growthRaw = parseFloat(el<HTMLInputElement>('cost-growth').value);
+  const growth = Number.isFinite(growthRaw) ? Math.min(500, Math.max(-90, growthRaw)) : 0;
   const p = projectCost(totalStored, original, price, years, growth);
-  const fmt = (n: number) => '$' + n.toFixed(n < 0.01 ? 6 : 4);
+  const fmt = (n: number) => `$${n.toFixed(n < 0.01 ? 6 : 4)}`;
   const savingLine = p.saving >= 0
     ? `saves ${fmt(p.saving)} versus one plain copy over that period`
     : `costs ${fmt(-p.saving)} more than one plain copy over that period — erasure overhead beats compression for this file`;
   return `<tr><th scope="row">Monthly cost at your price</th><td><strong>${fmt(p.monthlyShards)}</strong> for all shards + manifest, versus ${fmt(p.monthlyPlainCopy)} for one plain copy.</td></tr>
   <tr><th scope="row">Yearly cost</th><td><strong>${fmt(p.yearlyShards)}</strong> versus ${fmt(p.yearlyPlainCopy)} plain.</td></tr>
-  <tr><th scope="row">${Math.floor(years)}-year projection (${growth}% growth/yr)</th><td><strong>${fmt(p.totalShards)}</strong> versus ${fmt(p.totalPlainCopy)} plain — ${savingLine}. Computed from your entered price of $${price}/GB/month, not a provider quote.</td></tr>`;
+  <tr><th scope="row">${years}-year projection (${growth}% growth/yr)</th><td><strong>${fmt(p.totalShards)}</strong> versus ${fmt(p.totalPlainCopy)} plain — ${savingLine}. Computed from your entered price of $${price}/GB/month, not a provider quote.</td></tr>`;
 }
 for (const id of ['price-per-gb', 'cost-years', 'cost-growth']) {
-  el<HTMLInputElement>(id).addEventListener('input', () => { if (manifest) renderMath(); });
+  el<HTMLInputElement>(id).addEventListener('input', () => {
+    if (id === 'price-per-gb') {
+      const v = parseFloat(el<HTMLInputElement>(id).value);
+      if (Number.isFinite(v)) {
+        el<HTMLInputElement>('price-slider').value = String(Math.min(0.1, Math.max(0, v)));
+      }
+      updateDashboard();
+    }
+    if (manifest) renderMath();
+  });
 }
 
 // ------------------------------------------------- v5 compression dashboard
@@ -1421,7 +1879,7 @@ function compressionDashboardHtml(): string {
   }).join('');
   return `<h3>Compression dashboard</h3>
     <p class="muted">Best-method wins across ${compressionResults.length} file(s):
-    none ${wins['none'] ?? 0} · gzip ${wins['gzip'] ?? 0} · Zstandard ${wins['zstd'] ?? 0}.
+    none ${wins.none ?? 0} · gzip ${wins.gzip ?? 0} · Zstandard ${wins.zstd ?? 0}.
     Bars are scaled to the largest measured ratio in this set.</p>
     <div class="bars">${bars}</div>`;
 }
@@ -1454,6 +1912,10 @@ function renderHealth(): void {
       </tbody></table></div></article>`;
   }).join('');
 }
+el('clear-health').addEventListener('click', () => {
+  healthRows = [];
+  renderHealth();
+});
 el<HTMLInputElement>('health-input').addEventListener('change', (event) => {
   const files = [...((event.target as HTMLInputElement).files ?? [])];
   (event.target as HTMLInputElement).value = '';
@@ -1499,8 +1961,21 @@ el('start-drill').addEventListener('click', () => {
   el('drill-result').innerHTML = '';
   el('drill-timer').textContent = `Drill started: nodes ${killed.map((i) => i + 1).join(', ')} killed. Press Recover!`;
 });
+function cancelDrill(message?: string): void {
+  if (!drill) return;
+  window.clearInterval(drill.timer);
+  drill = null;
+  el('drill-timer').textContent = message ?? '';
+}
 function finishDrill(recovered: boolean): void {
   if (!drill) return;
+  // If the node states were changed after the drill started (reset, kill
+  // more, import), the score would be a lie: cancel instead of scoring.
+  const expected = shardStates.map((_, i) => ((drill?.killed ?? []).includes(i) ? 'lost' : 'alive'));
+  if (shardStates.some((s, i) => s !== expected[i])) {
+    cancelDrill('Drill cancelled: node states were changed during the drill, so no score was given.');
+    return;
+  }
   const elapsedMs = performance.now() - drill.startedAt;
   window.clearInterval(drill.timer);
   const result = scoreDrill(drill.killed, elapsedMs, recovered);

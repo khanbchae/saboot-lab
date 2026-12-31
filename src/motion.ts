@@ -153,6 +153,13 @@ function buildBackdrop(): void {
 
   function frame(now: number): void {
     if (!ctx) return;
+    // Particles live behind the hero; redrawing a full-screen canvas
+    // under every panel below it only costs frames.
+    if (window.scrollY > window.innerHeight * 1.15) {
+      ctx.clearRect(0, 0, width, height);
+      if (running) window.setTimeout(() => { raf = requestAnimationFrame(frame); }, 200);
+      return;
+    }
     ctx.clearRect(0, 0, width, height);
 
     // Connecting lines between nearby shards.
@@ -342,7 +349,7 @@ function initCursor(): void {
 
 // ------------------------------------------------- magnetic + tilt + glare
 function initMagneticAndTilt(): void {
-  const tiltSelector = '.node, .claim, .stat-card, .notice, .drop-zone, .bento-card, .tile';
+  const tiltSelector = '.claim, .stat-card, .notice, .drop-zone, .bento-card, .tile';
   let currentButton: HTMLElement | null = null;
   let currentCard: HTMLElement | null = null;
 
@@ -364,7 +371,9 @@ function initMagneticAndTilt(): void {
     (event) => {
       const target = event.target as HTMLElement;
 
-      const button = target.closest<HTMLElement>('button');
+      const found = target.closest<HTMLElement>('button');
+      const button = found && !found.classList.contains('map-node') &&
+        found.getAttribute('role') !== 'tab' ? found : null;
       if (button !== currentButton) resetButton();
       if (button && !button.hasAttribute('disabled')) {
         currentButton = button;
@@ -470,7 +479,7 @@ function animateCounter(element: HTMLElement): void {
   const start = performance.now();
   const tick = (now: number) => {
     const progress = Math.min(1, (now - start) / duration);
-    const eased = 1 - Math.pow(1 - progress, 3);
+    const eased = 1 - (1 - progress) ** 3;
     element.textContent = `${prefix}${(target * eased).toFixed(decimals)}${suffix}`;
     if (progress < 1) requestAnimationFrame(tick);
     else element.textContent = finalText;
@@ -503,12 +512,18 @@ function initRevealAndCounters(): void {
         observer.unobserve(element);
       }
     },
-    { threshold: 0.12, rootMargin: '0px 0px -4% 0px' },
+    { threshold: 0, rootMargin: '0px 0px -4% 0px' },
   );
 
   const register = (root: ParentNode) => {
-    root.querySelectorAll<HTMLElement>(revealSelector).forEach((element) => {
+    const candidates: HTMLElement[] = [];
+    if (root instanceof HTMLElement && root.matches(revealSelector)) candidates.push(root);
+    root.querySelectorAll<HTMLElement>(revealSelector).forEach((e) => { candidates.push(e); });
+    candidates.forEach((element) => {
       if (seen.has(element)) return;
+      // Hidden tab panels must never start at opacity 0: their reveal
+      // would never fire and the screen would open blank.
+      if (element.closest('[hidden]')) return;
       seen.add(element);
       if (reducedMotion.matches) {
         element.classList.add('revealed');
@@ -535,7 +550,7 @@ function initRevealAndCounters(): void {
   new MutationObserver((mutations) => {
     for (const mutation of mutations) {
       mutation.addedNodes.forEach((node) => {
-        if (node instanceof HTMLElement) register(node.parentNode ?? node);
+        if (node instanceof HTMLElement) register(node);
       });
     }
   }).observe(document.body, { childList: true, subtree: true });
@@ -618,13 +633,14 @@ function initGsapChoreography(): void {
   introTl
     .fromTo('.intro-shards span',
       { x: () => gsap.utils.random(-260, 260), y: () => gsap.utils.random(-180, 180), rotation: () => gsap.utils.random(-160, 160), opacity: 0, scale: 0.4 },
-      { x: 0, y: 0, rotation: 0, opacity: 1, scale: 1, duration: 0.85, stagger: 0.055, ease: 'back.out(1.7)' })
+      { x: 0, y: 0, rotation: 0, opacity: 1, scale: 1, duration: 0.6, stagger: 0.04, ease: 'back.out(1.7)' })
     .fromTo('.intro-curtain p', { opacity: 0, letterSpacing: '0.9em' },
       { opacity: 1, letterSpacing: '0.42em', duration: 0.5, ease: 'power3.out' }, '-=0.35')
-    .to(intro, { yPercent: -100, duration: 0.75, ease: 'power4.inOut', delay: 0.25 });
+    .to(intro, { yPercent: -100, duration: 0.6, ease: 'power4.inOut', delay: 0.12 });
+  intro.addEventListener('pointerdown', () => introTl.progress(1));
 
   // Hero timeline after curtain.
-  gsap.timeline({ delay: 1.55, defaults: { ease: 'power3.out' } })
+  gsap.timeline({ delay: 0.95, defaults: { ease: 'power3.out' } })
     .fromTo('.hero-eyebrow', { y: 26, opacity: 0 }, { y: 0, opacity: 1, duration: 0.7 })
     .fromTo('.hero-title .word',
       { y: 90, opacity: 0, rotateX: -55, transformOrigin: '50% 100%' },
@@ -644,11 +660,11 @@ function initGsapChoreography(): void {
   document.querySelectorAll<HTMLElement>('.hero-tiles .tile').forEach((tile, i) => {
     gsap.to(tile, {
       y: gsap.utils.random(-16, -8), rotation: gsap.utils.random(-5, 5),
-      duration: gsap.utils.random(2.2, 3.6), delay: 2.4 + i * 0.12,
+      duration: gsap.utils.random(2.2, 3.6), delay: 1.9 + i * 0.12,
       repeat: -1, yoyo: true, ease: 'sine.inOut',
     });
   });
-  gsap.to('.shard-core', { y: -12, duration: 2.8, repeat: -1, yoyo: true, ease: 'sine.inOut', delay: 2.6 });
+  gsap.to('.shard-core', { y: -12, duration: 2.8, repeat: -1, yoyo: true, ease: 'sine.inOut', delay: 2.1 });
   gsap.to('.orbit-ring.r1', { rotation: 360, duration: 46, repeat: -1, ease: 'none' });
   gsap.to('.orbit-ring.r2', { rotation: -360, duration: 64, repeat: -1, ease: 'none' });
   gsap.to('.orbit-ring.r3', { rotation: 360, duration: 88, repeat: -1, ease: 'none' });
@@ -664,13 +680,17 @@ function initGsapChoreography(): void {
   });
 
   // Section reveals with stagger.
-  gsap.utils.toArray<HTMLElement>('.bento-card, .stat-card, .step, .claim, .faq').forEach((card) => {
+  gsap.utils.toArray<HTMLElement>('.bento-card, .stat-card, .step, .claim, .faq')
+    .filter((card) => !card.closest('[hidden]'))
+    .forEach((card) => {
     gsap.fromTo(card,
       { y: 56, opacity: 0, rotateX: 7, transformOrigin: '50% 100%' },
       { y: 0, opacity: 1, rotateX: 0, duration: 0.95, ease: 'power3.out',
         scrollTrigger: { trigger: card, start: 'top 92%', once: true } });
   });
-  gsap.utils.toArray<HTMLElement>('main h2').forEach((h) => {
+  gsap.utils.toArray<HTMLElement>('main h2')
+    .filter((h) => !h.closest('[hidden]'))
+    .forEach((h) => {
     gsap.fromTo(h, { x: -44, opacity: 0 },
       { x: 0, opacity: 1, duration: 0.85, ease: 'power3.out',
         scrollTrigger: { trigger: h, start: 'top 94%', once: true } });
@@ -694,9 +714,10 @@ function initGsapChoreography(): void {
     btn.addEventListener('click', () => {
       const panel = document.getElementById(`screen-${btn.dataset.screen}`);
       if (!panel) return;
-      gsap.fromTo(panel.children,
-        { y: 30, opacity: 0 },
-        { y: 0, opacity: 1, duration: 0.65, stagger: 0.06, ease: 'power3.out', clearProps: 'transform' });
+      panel.classList.add('revealed');
+      panel.querySelectorAll('.reveal').forEach((e) => { e.classList.add('revealed'); });
+      // CSS panel-in + childIn already cascade the children; a second
+      // GSAP cascade on top made screens sit at opacity 0 too long.
       ScrollTrigger.refresh();
     });
   });
@@ -715,6 +736,9 @@ function initCursorRing(): void {
   document.body.append(dot, ring);
   const ringX = gsap.quickTo(ring, 'x', { duration: 0.42, ease: 'power3' });
   const ringY = gsap.quickTo(ring, 'y', { duration: 0.42, ease: 'power3' });
+  const ringScale = gsap.quickTo(ring, 'scale', { duration: 0.35, ease: 'power3' });
+  const ringOpacity = gsap.quickTo(ring, 'opacity', { duration: 0.35, ease: 'power3' });
+  const dotScale = gsap.quickTo(dot, 'scale', { duration: 0.25, ease: 'power3' });
   window.addEventListener('pointermove', (e) => {
     gsap.set(dot, { x: e.clientX, y: e.clientY });
     ringX(e.clientX);
@@ -722,12 +746,9 @@ function initCursorRing(): void {
     const interactive = (e.target as HTMLElement).closest(
       'button, a, summary, input, .tile, .node, [role="tab"]',
     );
-    gsap.to(ring, {
-      scale: interactive ? 2.1 : 1,
-      opacity: interactive ? 0.95 : 0.65,
-      duration: 0.35, ease: 'power3.out', overwrite: 'auto',
-    });
-    gsap.to(dot, { scale: interactive ? 0.5 : 1, duration: 0.25, overwrite: 'auto' });
+    ringScale(interactive ? 2.1 : 1);
+    ringOpacity(interactive ? 0.95 : 0.65);
+    dotScale(interactive ? 0.5 : 1);
   }, { passive: true });
   window.addEventListener('pointerdown', () =>
     gsap.fromTo(ring, { scale: 0.75 }, { scale: 1, duration: 0.5, ease: 'elastic.out(1,0.4)' }));
@@ -757,18 +778,23 @@ function initV6(): void {
   gsap.registerPlugin(ScrollTrigger, SplitText, DrawSVGPlugin, ScrambleTextPlugin, Flip);
 
   // Lenis inertial smooth scroll, driven by GSAP ticker (Awwwards std).
-  const lenis = new Lenis({ duration: 1.25, easing: (t: number) => Math.min(1, 1.001 - Math.pow(2, -10 * t)) });
+  const lenis = new Lenis({ duration: 1.25, easing: (t: number) => Math.min(1, 1.001 - 2 ** (-10 * t)) });
   lenis.on('scroll', ScrollTrigger.update);
   gsap.ticker.add((time: number) => lenis.raf(time * 1000));
   gsap.ticker.lagSmoothing(0);
-  document.querySelectorAll<HTMLButtonElement>('[data-goto]').forEach((b) =>
-    b.addEventListener('click', () => {
-      const tabs = document.querySelector('.tabs');
-      if (tabs) lenis.scrollTo(tabs as HTMLElement, { offset: -90, duration: 1.4 });
-    }));
+  // data-goto scrolling is owned by main.ts (scrolls to the screen
+  // itself); a second handler here fought it and landed between sections.
+  reducedMotion.addEventListener('change', () => {
+    if (reducedMotion.matches) {
+      lenis.destroy();
+      ScrollTrigger.getAll().forEach((t) => { t.kill(); });
+      gsap.set('.j-cap, .j-file, .j-shard, .hero-title .word', { clearProps: 'all', opacity: 1 });
+    }
+  });
 
   // SplitText line-mask reveal for section headings (AUGE/Sparkk style).
   document.querySelectorAll<HTMLElement>('main h2').forEach((h) => {
+    if (h.closest('[hidden]')) return; // SplitText on hidden text measures 0 width
     const split = new SplitText(h, { type: 'lines', mask: 'lines' });
     gsap.from(split.lines, {
       yPercent: 115, duration: 1.15, stagger: 0.09, ease: EXPO,
@@ -781,48 +807,78 @@ function initV6(): void {
   if (eyebrow) {
     const original = eyebrow.textContent ?? '';
     gsap.to(eyebrow, {
-      delay: 1.7, duration: 1.6, ease: 'none',
+      delay: 1.15, duration: 1.6, ease: 'none',
       scrambleText: { text: original, chars: '01ABCDEF◆', speed: 0.55 },
     });
   }
 
-  // Apple-style pinned scrub story: scroll is the playhead, reversible.
-  const marquee = document.querySelector('.marquee');
-  if (marquee) {
-    const story = document.createElement('section');
-    story.className = 'story';
-    story.setAttribute('aria-label', 'How recovery works');
-    story.innerHTML =
-      '<div class="story-pin"><p class="story-kicker">SCROLL — THE FILE BREAKS, THEN RETURNS</p>' +
-      '<div class="story-stage">' +
-      Array.from({ length: 10 }, (_, i) =>
-        `<span class="story-tile ${i < 6 ? 'data' : 'parity'}" style="--i:${i}">${i + 1}</span>`).join('') +
-      '<span class="story-core">6 / 10</span></div>' +
-      '<p class="story-cap cap-a">One file. Ten shards.</p>' +
-      '<p class="story-cap cap-b">Four nodes die. Six remain.</p>' +
-      '<p class="story-cap cap-c">Any six rebuild the exact bytes. SHA-256 proves it.</p></div>';
-    (marquee.closest('.hero') ?? marquee).after(story);
-    const tiles = gsap.utils.toArray<HTMLElement>('.story-tile');
-    gsap.set(tiles, {
-      x: (i: number) => Math.cos((i / 10) * Math.PI * 2) * 118,
-      y: (i: number) => Math.sin((i / 10) * Math.PI * 2) * 118,
+  // Seaplane standard: scroll is the camera, one continuous shot.
+  // File approaches -> camera flies into it -> compress/encrypt ->
+  // shatter into 10 -> 4 die -> 6 return -> file reforms, SHA badge.
+  // Scrubbed and reversible; captions bottom-left, text never clutters.
+  const journey = document.querySelector<HTMLElement>('.journey');
+  if (journey) {
+    // Three.js WebGL camera shot, lazy-loaded near the viewport.
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) {
+        io.disconnect();
+        void import('./journey3d.js').then((m) => m.initJourney3D()).catch(() => undefined);
+      }
+    }, { rootMargin: '600px' });
+    io.observe(journey);
+    const shards = gsap.utils.toArray<HTMLElement>('.j-shard');
+    const ringPos = (i: number, rx: number, ry: number) => ({
+      x: Math.cos((i / 10) * Math.PI * 2 - Math.PI / 2) * rx,
+      y: Math.sin((i / 10) * Math.PI * 2 - Math.PI / 2) * ry,
     });
+    gsap.set(shards, { x: 0, y: 0, scale: 0.2, opacity: 0, rotation: 0 });
+    gsap.set('.j-vault, .j-sha', { opacity: 0, scale: 0.6 });
+    gsap.set('.j-ring', { opacity: 0, scale: 0.5 });
+    gsap.set('.j-file', { scale: 0.55, y: 90, rotateX: 18, opacity: 0 });
+    gsap.set('.j-cap', { opacity: 0, y: 34 });
+    gsap.set('.j-dots span', { opacity: 0.25, scale: 1 });
+    const cap = (tl: gsap.core.Timeline, sel: string, dot: number) => {
+      tl.to(sel, { opacity: 1, y: 0, duration: 0.55, ease: EXPO }, '<')
+        .to(`.j-dots span:nth-child(${dot})`, { opacity: 1, scale: 1.7, backgroundColor: '#0d9488', duration: 0.3 }, '<');
+    };
     const tl = gsap.timeline({
-      scrollTrigger: { trigger: story, start: 'top top', end: '+=160%', scrub: 0.6, pin: true, anticipatePin: 1 },
+      scrollTrigger: { trigger: journey, start: 'top top', end: '+=240%', scrub: 0.65, pin: true, anticipatePin: 1 },
     });
-    tl.fromTo('.story-cap.cap-a', { opacity: 0, y: 30 }, { opacity: 1, y: 0, duration: 0.6, ease: EXPO })
-      .to(tiles, {
-        x: (i: number) => Math.cos((i / 10) * Math.PI * 2) * 240,
-        y: (i: number) => Math.sin((i / 10) * Math.PI * 2) * 150,
-        rotation: (i: number) => (i - 5) * 14, duration: 1.4, ease: 'power2.inOut', stagger: 0.04,
-      }, '<')
-      .to('.story-cap.cap-a', { opacity: 0, y: -24, duration: 0.4 })
-      .fromTo('.story-cap.cap-b', { opacity: 0, y: 30 }, { opacity: 1, y: 0, duration: 0.6, ease: EXPO })
-      .to(tiles.slice(6), { opacity: 0.12, scale: 0.7, filter: 'grayscale(1)', duration: 0.8, stagger: 0.12 }, '<')
-      .to('.story-cap.cap-b', { opacity: 0, y: -24, duration: 0.4 })
-      .fromTo('.story-cap.cap-c', { opacity: 0, y: 30 }, { opacity: 1, y: 0, duration: 0.6, ease: EXPO })
-      .to(tiles.slice(0, 6), { x: (i: number) => Math.cos((i / 10) * Math.PI * 2) * 118, y: (i: number) => Math.sin((i / 10) * Math.PI * 2) * 118, rotation: 0, duration: 1.2, ease: 'power2.inOut', stagger: 0.05 }, '<')
-      .fromTo('.story-core', { scale: 0.6, opacity: 0 }, { scale: 1, opacity: 1, duration: 0.7, ease: 'back.out(1.8)' }, '-=0.5');
+    // 1 approach: camera flies toward the file
+    tl.to('.j-file', { scale: 1, y: 0, rotateX: 0, opacity: 1, duration: 1.1, ease: 'power2.out' });
+    cap(tl, '.cap-a', 1);
+    // 2 into the file: rings compress, vault seals
+    tl.to('.journey-world', { scale: 1.28, duration: 1.1, ease: 'power2.inOut' }, '+=0.25')
+      .to('.j-ring', { opacity: 0.85, scale: 1, duration: 0.8, stagger: 0.15 }, '<')
+      .to('.j-file', { scale: 0.72, duration: 0.9, ease: 'power2.inOut' }, '<')
+      .to('.cap-a', { opacity: 0, y: -26, duration: 0.4 }, '<')
+      .to('.j-vault', { opacity: 1, scale: 1, duration: 0.6, ease: 'back.out(1.8)' });
+    cap(tl, '.cap-b', 2);
+    // 3 shatter: shards fly out to the ring, camera pulls back
+    tl.to('.journey-world', { scale: 1, duration: 1.2, ease: 'power2.inOut' }, '+=0.3')
+      .to('.j-file, .j-vault, .j-ring', { opacity: 0, scale: 0.4, duration: 0.7 }, '<')
+      .to('.cap-b', { opacity: 0, y: -26, duration: 0.4 }, '<')
+      .to(shards, {
+        x: (i: number) => ringPos(i, Math.min(300, window.innerWidth * 0.34), 168).x,
+        y: (i: number) => ringPos(i, Math.min(300, window.innerWidth * 0.34), 168).y,
+        scale: 1, opacity: 1, rotation: (i: number) => (i - 5) * 7,
+        duration: 1.3, ease: 'power3.out', stagger: 0.05,
+      }, '<0.15');
+    cap(tl, '.cap-c', 3);
+    // 4 four parity nodes die and fall
+    tl.to(shards.slice(6), {
+        y: '+=150', opacity: 0.1, scale: 0.65, rotation: 38, filter: 'grayscale(1)',
+        duration: 1.0, ease: 'power2.in', stagger: 0.13,
+      }, '+=0.35')
+      .to('.cap-c', { opacity: 0, y: -26, duration: 0.4 }, '<');
+    cap(tl, '.cap-d', 4);
+    // 5 six return, file reforms, SHA badge lands
+    tl.to(shards.slice(0, 6), { x: 0, y: 0, scale: 0.25, opacity: 0, rotation: 0, duration: 1.15, ease: 'power2.inOut', stagger: 0.06 }, '+=0.4')
+      .to('.cap-d', { opacity: 0, y: -26, duration: 0.4 }, '<')
+      .fromTo('.j-file', { scale: 0.5, opacity: 0, rotateX: -14 }, { scale: 1, opacity: 1, rotateX: 0, duration: 0.9, ease: 'back.out(1.5)' }, '-=0.45')
+      .to('.j-sha', { opacity: 1, scale: 1, duration: 0.55, ease: 'back.out(2.2)' }, '-=0.25');
+    cap(tl, '.cap-e', 5);
+    tl.to({}, { duration: 0.7 });
   }
 
   // DrawSVG line that draws itself through the bento as you scroll.
@@ -872,84 +928,6 @@ function initV6(): void {
     window.addEventListener('resize', () => move(false));
   }
 
-  initGlyphDrift();
+  // v7: glyph drift removed — clean text first (Obaid's clutter call).
 }
 
-// Riwaq signature: glyphs drift upward, part around the cursor like ink,
-// ride the scroll kick, burst when a recovery succeeds. Depth via size,
-// soft far glyphs, performance governor halves count on slow frames.
-function initGlyphDrift(): void {
-  const canvas = document.createElement('canvas');
-  canvas.id = 'glyph-canvas';
-  canvas.setAttribute('aria-hidden', 'true');
-  document.body.prepend(canvas);
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  const GLYPHS = '0123456789ABCDEF◆⬡';
-  const coarse = !finePointer.matches;
-  let W = 0, H = 0;
-  const ptr = { x: -999, y: -999 };
-  interface G { x: number; y: number; z: number; vx: number; vy: number; r: number; rv: number; ch: string; ph: number }
-  let parts: G[] = [];
-  let scrollKick = 0, lastScroll = window.scrollY, ema = 16, last = performance.now(), slow = 0;
-  const spawn = (anyY: boolean): G => {
-    const z = 0.3 + Math.random() * 0.7;
-    return { x: Math.random() * W, y: anyY ? Math.random() * H : H + 40, z, vx: 0, vy: -(7 + z * 15),
-      r: (Math.random() - 0.5) * 0.7, rv: (Math.random() - 0.5) * 0.4,
-      ch: GLYPHS[(Math.random() * GLYPHS.length) | 0] as string, ph: Math.random() * 6.28 };
-  };
-  const fit = () => {
-    W = window.innerWidth; H = window.innerHeight;
-    const dpr = Math.min(window.devicePixelRatio || 1, coarse ? 1 : 2);
-    canvas.width = W * dpr; canvas.height = H * dpr;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const n = coarse ? 6 : Math.max(10, Math.min(18, Math.round((W * H) / 90000)));
-    while (parts.length < n) parts.push(spawn(true));
-    parts.length = Math.min(parts.length, n);
-  };
-  fit();
-  window.addEventListener('resize', fit);
-  window.addEventListener('pointermove', (e) => { ptr.x = e.clientX; ptr.y = e.clientY; }, { passive: true });
-  const burst = (cx: number, cy: number) => {
-    for (const p of parts) {
-      const dx = p.x - cx, dy = p.y - cy, d = Math.hypot(dx, dy) || 1;
-      const f = 320 / (1 + d / 150) * p.z;
-      p.vx += (dx / d) * f; p.vy += (dy / d) * f; p.rv += (Math.random() - 0.5) * 2.2;
-    }
-  };
-  new MutationObserver(() => {
-    const ok = document.querySelector('.success');
-    if (ok) { const r = ok.getBoundingClientRect(); burst(r.left + r.width / 2, r.top + r.height / 2); }
-  }).observe(document.body, { childList: true, subtree: true });
-  const frame = (now: number) => {
-    requestAnimationFrame(frame);
-    if (document.hidden) return;
-    const dtms = Math.min(50, now - last || 16); last = now;
-    const dt = dtms / 1000;
-    ema += (dtms - ema) * 0.08;
-    if (ema > 28 && ++slow > 50) { slow = 0; parts.length = Math.max(12, Math.floor(parts.length * 0.7)); }
-    scrollKick += (window.scrollY - lastScroll) * 0.6; lastScroll = window.scrollY;
-    scrollKick *= Math.pow(0.02, dt);
-    ctx.clearRect(0, 0, W, H);
-    const t = now * 0.001;
-    for (const p of parts) {
-      p.x += (Math.sin(t * 0.6 + p.ph) * 9 + p.vx) * dt;
-      p.y += (p.vy + scrollKick * p.z) * dt;
-      p.vx *= Math.pow(0.05, dt); p.vy += (-(7 + p.z * 15) - p.vy) * dt * 0.7;
-      p.r += p.rv * dt; p.rv *= Math.pow(0.1, dt);
-      const dx = p.x - ptr.x, dy = p.y - ptr.y, d2 = dx * dx + dy * dy;
-      if (d2 < 19600) { const d = Math.sqrt(d2) || 1; p.x += (dx / d) * (140 - d) * dt * 2.4; p.y += (dy / d) * (140 - d) * dt * 2.4; }
-      if (p.y < -50) Object.assign(p, spawn(false));
-      if (p.x < -50) p.x = W + 40; if (p.x > W + 50) p.x = -40;
-      ctx.save();
-      ctx.translate(p.x, p.y); ctx.rotate(p.r);
-      ctx.font = `700 ${10 + p.z * 13}px ui-monospace, monospace`;
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillStyle = p.z > 0.62 ? 'rgba(13,148,136,0.16)' : 'rgba(37,99,235,0.10)';
-      if (p.z <= 0.55) { ctx.shadowColor = 'rgba(45,212,191,0.8)'; ctx.shadowBlur = 6; }
-      ctx.fillText(p.ch, 0, 0);
-      ctx.restore();
-    }
-  };
-  requestAnimationFrame(frame);
-}

@@ -51,6 +51,8 @@ const ctx = self as unknown as {
 
 let erasureReady: Promise<void> | null = null;
 function ensureErasure(): Promise<void> {
+  // A failed WASM load must not poison every later attempt: clear the
+  // cached promise on failure so the next encode retries the fetch.
   erasureReady ??= (async () => {
     const response = await fetch(rsWasmUrl);
     if (!response.ok) {
@@ -59,7 +61,10 @@ function ensureErasure(): Promise<void> {
       );
     }
     initErasure(new Uint8Array(await response.arrayBuffer()));
-  })();
+  })().catch((err) => {
+    erasureReady = null;
+    throw err;
+  });
   return erasureReady;
 }
 
@@ -124,6 +129,10 @@ async function handleRecover(req: Extract<Request, { type: 'recover' }>) {
   if (encoded === null) {
     throw new Error('No file has been encoded yet. Encode a file first.');
   }
+  if (!Array.isArray(req.states) || req.states.length !== 10 ||
+      !req.states.every((s) => s === 'alive' || s === 'lost' || s === 'corrupt')) {
+    throw new Error('Recover needs exactly 10 node states.');
+  }
   const { manifest, shards, keyBase64 } = encoded;
   const slots: Array<Uint8Array | null> = shards.map((shard, i) => {
     const state = req.states[i] ?? 'alive';
@@ -171,9 +180,13 @@ async function handleHealth(req: Extract<Request, { type: 'health' }>) {
   ctx.postMessage({ id: req.id, type: 'result', result: { name: req.name, health, sha256, timeMs: performance.now() - start } });
 }
 
+// Serialize every request: encode/recover/compress/health share the one
+// encoded file, so running them concurrently could recover the wrong
+// file or mix results. One queue, in arrival order.
+let queue: Promise<void> = Promise.resolve();
 ctx.onmessage = (event) => {
   const req = event.data;
-  void (async () => {
+  queue = queue.then(async () => {
     try {
       if (req.type === 'compress') await handleCompress(req);
       else if (req.type === 'encode') await handleEncode(req);
@@ -186,5 +199,5 @@ ctx.onmessage = (event) => {
         error: err instanceof Error ? err.message : String(err),
       });
     }
-  })();
+  });
 };

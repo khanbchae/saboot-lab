@@ -5,6 +5,7 @@ import {
   parseShardMap,
   projectCost,
   scoreDrill,
+  computeControlState,
 } from '../src/features.js';
 
 describe('file health', () => {
@@ -58,7 +59,7 @@ describe('drill scoring', () => {
 describe('shard map', () => {
   const manifest = {
     fileName: 'a.txt',
-    shardSha256: Array.from({ length: 10 }, (_, i) => `hash${i}`),
+    shardSha256: Array.from({ length: 10 }, (_, i) => String(i).repeat(64)),
   };
   it('round trips and carries no key', () => {
     const map = buildShardMap(manifest, Array(10).fill('alive'), '2026-12-31T00:00:00Z');
@@ -82,5 +83,36 @@ describe('shard map', () => {
       manifest: { shardSha256: ['only'] }, states: Array(10).fill('alive'),
     });
     expect(() => parseShardMap(bad)).toThrow();
+  });
+});
+
+describe('v7 control room state', () => {
+  const alive10 = Array.from({ length: 10 }, () => 'alive' as const);
+  it('idle before encode: no invented bytes or score', () => {
+    const c = computeControlState({ states: alive10, shardSize: null, originalLength: 0, attempts: [], compressionFiles: 0, reportBuilt: false });
+    expect(c.status).toBe('idle');
+    expect(c.readinessScore).toBeNull();
+    expect(c.usableStoredBytes).toBeNull();
+    expect(c.alarm).toBeNull();
+  });
+  it('kill 4: running, margin 0 is at-risk boundary handled exactly', () => {
+    const states = alive10.map((s, i) => (i < 4 ? 'lost' as const : s));
+    const c = computeControlState({ states, shardSize: 1000, originalLength: 5000, attempts: [{ ok: true }], compressionFiles: 1, reportBuilt: false });
+    expect(c.usable).toBe(6); expect(c.margin).toBe(0);
+    expect(c.status).toBe('at-risk'); expect(c.readinessScore).toBe(60);
+    expect(c.usableStoredBytes).toBe(6000); expect(c.unavailableBytes).toBe(4000);
+    expect(c.alarm).toContain('At the limit');
+  });
+  it('kill 5 + corrupt: stopped with alarm, score drops', () => {
+    const states = alive10.map((s, i) => (i < 5 ? 'lost' as const : i === 5 ? 'corrupt' as const : s));
+    const c = computeControlState({ states, shardSize: 100, originalLength: 500, attempts: [{ ok: true }, { ok: false }], compressionFiles: 0, reportBuilt: true });
+    expect(c.usable).toBe(4); expect(c.corrupt).toBe(1);
+    expect(c.status).toBe('stopped'); expect(c.readinessScore).toBe(40);
+    expect(c.alarm).toContain('Recovery impossible');
+    expect(c.attemptsPassed).toBe(1); expect(c.lastAttemptOk).toBe(false);
+  });
+  it('all alive: running, score 100', () => {
+    const c = computeControlState({ states: alive10, shardSize: 10, originalLength: 50, attempts: [], compressionFiles: 0, reportBuilt: false });
+    expect(c.status).toBe('running'); expect(c.readinessScore).toBe(100); expect(c.margin).toBe(4);
   });
 });

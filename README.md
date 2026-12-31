@@ -36,7 +36,29 @@ compression measurements, IV, shard size, and the SHA-256 of every
 shard. On recovery, a shard whose hash does not match is identified as
 corrupt and counted as missing before reconstruction.
 
-## Screens (v5)
+## v7 — live control room + WebGL journey
+
+- **Shard Line Monitor**: a living dashboard. Kill or corrupt a node on
+  the floor map (drag to pan, scroll to zoom, tap a node for its
+  popover) and the status pill, alarm banner, readiness score,
+  usable/unavailable bytes, redundancy graph, process list, batch log,
+  event log, storage-price slider and Storage Math all update together
+  from the same real shard state. Nothing is invented before a file is
+  encoded: metrics show "—" and status is IDLE.
+- **One file, one shot**: a Three.js WebGL scroll-camera journey —
+  the file approaches, compression rings close, it shatters into 10
+  numbered shard cubes, 4 parity cubes fall, 6 return and the file
+  reforms under a SHA-256 badge. Captions stay bottom-left; text is
+  never covered. DOM fallback if WebGL is unavailable, static captions
+  under prefers-reduced-motion. The Three.js chunk is lazy-loaded.
+- **World-class free tools** (all free/open-source, no paid tool used):
+  Three.js 0.188 (MIT), GSAP 3.13 + Lenis (motion), Vite 8 + TypeScript
+  7 (build), Vitest 5 (unit), Playwright 1.66 (e2e, `npm run test:e2e`),
+  axe-core 4.14 (accessibility), Biome 2.6 + ESLint 10 + Prettier 3
+  (lint/format), Lighthouse 13 installed (run blocked in the build
+  sandbox — NOT TESTED there).
+
+## Screens (v5, still included)
 
 Compression Test (with per-type dashboard and measured bars), Shard Lab
 (with random-node Recovery Drill timer/score and shard-map export/import —
@@ -226,3 +248,18 @@ available here). The workflow file itself is in the repo ready to run.
 - Automated tests cover: changing `signedAt`, changing a visible HTML
   number, and the redacted copy (names/hashes gone, numbers kept,
   signature verifies).
+
+## v7.1 hardening (2026-12-31, local only — not deployed)
+
+- Hidden tab panels no longer sit at opacity 0; tab keyboard navigation
+  (arrows/Home/End, roving tabindex), skip link, map keyboard pan/zoom.
+- Worker requests are serialized; a worker crash rejects pending work
+  instead of hanging the UI; failed WASM loads can retry.
+- Untrusted inputs are validated: cost/drill numbers, shard-map hashes,
+  manifest geometry, malformed reports fail cleanly, nested key material
+  is refused, prototype-polluting keys are dropped on redaction.
+- CSP + referrer policy added; drill cancels if nodes are reset mid-run.
+- Performance: blur/backdrop-filter trimmed, backdrop canvas pauses
+  below the hero, duplicate tab cascade removed.
+- Tests: 44 unit + 6 Playwright (all 9 screens axe serious/critical 0,
+  real empty/1-byte/Urdu/XSS-name files, mobile 360 reduced motion).
